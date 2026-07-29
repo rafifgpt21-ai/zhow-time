@@ -12,6 +12,28 @@ export interface DeviceStatus {
   detail: string;
 }
 
+export interface AudioStatus {
+  backend: string;
+  deviceId: string;
+  deviceName: string;
+  sampleRate: number;
+  channels: number;
+  bufferFrames: number;
+  samplePosition: string;
+  projectTick: string;
+  underflows: string;
+  streamErrors: string;
+  callbackLoad: number;
+  queueDepthFrames: string;
+  online: boolean;
+  recovering: boolean;
+  playing: boolean;
+  peaks: number[];
+  mediaReady: number;
+  mediaFaults: number;
+  fault: string;
+}
+
 export interface EngineSnapshot {
   engineSessionId: string;
   engineVersion: string;
@@ -31,6 +53,7 @@ export interface EngineSnapshot {
   eventDurationTick: string;
   lastCommandSequence: string;
   lastCommandId: string;
+  audio: AudioStatus | null;
 }
 
 export interface PlaybackCommandResult {

@@ -114,13 +114,14 @@ export function ProjectWorkspace({
           ASSETS <span>{openProject.project.assets.length}</span>
         </button>
         <span className="toolbar-spacer" />
-        <span>Phase 2 · simulated outputs</span>
+        <span>Phase 3 · real audio / simulated video + DMX</span>
       </nav>
 
       <div className="workspace-content">
         {workspace === 'playback' ? (
           <PlaybackWorkspace
             project={openProject.project}
+            projectPath={openProject.path}
             onMessage={setMessage}
             onProjectChange={(project) =>
               onChange({ ...openProject, project, dirty: true, recovered: false })

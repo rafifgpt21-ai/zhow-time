@@ -1,6 +1,7 @@
 [workspace]
 members = [
   "apps/zhow-engine",
+  "crates/zhow-audio",
   "crates/zhow-domain",
   "crates/zhow-observability",
   "crates/zhow-project",
@@ -18,9 +19,12 @@ edition = "2024"
 rust-version = "1.85"
 
 [workspace.dependencies]
+cpal = "0.18.1"
 prost = "0.14"
+rtrb = "0.3.4"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+symphonia = "0.6.0"
 thiserror = "2"
 tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 tracing = "0.1"

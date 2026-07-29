@@ -1,8 +1,8 @@
 # ZhowTime
 
 ZhowTime is a Windows-first show-control application for synchronized audio, video, DMX, and
-external control cues. Phase 0 foundations, Phase 1 project data, and the Phase 2 simulated
-playback workspace are implemented.
+external control cues. Phase 0 foundations, Phase 1 project data, Phase 2 playback, and the Phase 3
+audio-engine software foundation are implemented.
 
 The full product and architecture specification is in [design.md](./design.md).
 
@@ -12,7 +12,8 @@ The full product and architecture specification is in [design.md](./design.md).
 - Separate `zhow-engine` Rust process on Windows.
 - Authenticated, versioned Protocol Buffer messages over a local named pipe.
 - Exact 70,560,000 ticks-per-second project timebase.
-- Deterministic fixed-step clock and simulated audio, video, and DMX devices.
+- Audio-device sample position as the master clock during armed playback, with deterministic
+  fallback when audio is inactive.
 - Ordered Tauri channels for engine state.
 - Browser-only simulation for frontend development without native hardware.
 - Project v1 JSON Schema and Rust domain validation foundation.
@@ -28,7 +29,10 @@ The full product and architecture specification is in [design.md](./design.md).
 - Idempotent operator commands with stable IDs and monotonic sequence telemetry.
 - Compact horizontal event chain with independent live and staged selections.
 - Edit, Rehearsal, and guarded Live modes with explicit simulated-output arming.
-- Preflight diagnostics, transport shortcuts, Now/Staging inspectors, and simulated output meters.
+- CPAL/WASAPI output with explicit arming, a wait-free callback queue, multichannel matrix routing,
+  atomic metering, underflow telemetry, and device-fault pause behavior.
+- Symphonia media probing plus bounded decode/read-ahead and out-of-callback resampling.
+- Compact audio health/meter panel; video, DMX, and command meters remain simulated.
 - Physical DMX integration is intentionally scheduled after the audio and video engines.
 
 ## Prerequisites
@@ -77,6 +81,7 @@ pnpm rust:check
 
 ```text
 apps/zhow-engine/          isolated native playback process
+crates/zhow-audio/         device output, media decode, routing, metering, soak harness
 crates/zhow-domain/        project entities and domain validation
 crates/zhow-observability/ structured logging initialization
 crates/zhow-project/       persistence, recovery, asset scanning, packages
@@ -92,7 +97,11 @@ src-tauri/                 Tauri shell and engine bridge
 ## Current limitations
 
 - Native engine transport is Windows-only.
-- The clock and devices are simulated; no stage hardware is opened.
+- Video, DMX, and command devices remain simulated. Physical audio opens only after explicit
+  operator arming.
+- The deterministic Phase 3 two-hour soak passes, but the two-hour wall-clock hardware/interface
+  matrix is still required for production qualification.
+- ASIO is opt-in and requires its external SDK plus LLVM/Clang; WASAPI is the default backend.
 - Installer bundling is intentionally disabled until the engine sidecar packaging/signing path is
   finalized.
 - Phase 0 orphan handling stops the simulated engine after ten seconds without a shell heartbeat.
@@ -100,5 +109,5 @@ src-tauri/                 Tauri shell and engine bridge
 - The browser development build emulates project persistence with local storage. Atomic filesystem
   saves, native file dialogs, complete asset packaging, and folder import are desktop-only.
 
-See [docs/phase-2-status.md](./docs/phase-2-status.md) for the current implementation and
+See [docs/phase-3-status.md](./docs/phase-3-status.md) for the current implementation and
 verification record.

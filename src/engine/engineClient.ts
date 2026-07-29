@@ -34,10 +34,10 @@ export async function subscribeToEngine(listener: EventListener): Promise<() => 
   return subscribeToBrowserSimulation(listener);
 }
 
-export async function loadPlaybackPlan(project: ZhowProject): Promise<void> {
+export async function loadPlaybackPlan(project: ZhowProject, projectPath = ''): Promise<void> {
   if (window.__TAURI_INTERNALS__) {
     const { invoke } = await import('@tauri-apps/api/core');
-    await invoke('load_playback_plan', { project });
+    await invoke('load_playback_plan', { project, projectPath });
     return;
   }
 
@@ -299,6 +299,29 @@ function simulatedSnapshot(): EngineSnapshot {
     eventDurationTick: current?.event.durationTick ?? '0',
     lastCommandSequence,
     lastCommandId,
+    audio: {
+      backend: 'Browser simulation',
+      deviceId: 'sim-audio',
+      deviceName: 'Simulated 16-channel audio',
+      sampleRate: 48_000,
+      channels: 16,
+      bufferFrames: 256,
+      samplePosition: ((eventElapsedTick * 48_000n) / 70_560_000n).toString(),
+      projectTick: eventElapsedTick.toString(),
+      underflows: '0',
+      streamErrors: '0',
+      callbackLoad: transportState === 'playing' ? 0.08 : 0,
+      queueDepthFrames: transportState === 'playing' ? '24000' : '0',
+      online: true,
+      recovering: false,
+      playing: transportState === 'playing',
+      peaks: Array.from({ length: 16 }, (_, index) =>
+        transportState === 'playing' ? Math.max(0.04, 0.58 - index * 0.025) : 0,
+      ),
+      mediaReady: simulationProject?.assets.filter((asset) => asset.kind === 'audio').length ?? 0,
+      mediaFaults: 0,
+      fault: '',
+    },
     devices: [
       {
         id: 'sim-audio',

@@ -709,13 +709,32 @@ Responsibilities:
 
 Backends:
 
-- Windows: ASIO when available; WASAPI exclusive/shared as fallback.
+- Windows baseline: WASAPI through CPAL, using the stable device ID and default supported stream
+  format exposed by the host.
+- Windows optional low-latency build: ASIO behind the `zhow-audio/asio` Cargo feature. ASIO is not
+  part of the default developer build because it requires the external ASIO SDK and LLVM/Clang;
+  its driver matrix is validated during production hardware qualification.
 - macOS phase: CoreAudio.
 - Linux phase: JACK/ALSA subject to a separate support decision.
 
 The first production milestone supports 64 logical source channels and the number of physical outputs exposed by the selected device, capped by validated resource limits.
 
 Audio assets are normalized internally to planar `f32`. Media is decoded before it reaches the audio callback. Large assets use bounded read-ahead rather than full-file memory loading.
+
+The callback is a strict real-time boundary: no heap allocation, locks, file access, logging, device
+enumeration, decode, resampling, or routing-graph mutation is allowed inside it. A wait-free
+single-producer/single-consumer ring buffer transfers already-routed interleaved `f32` frames into
+the device callback. Atomic snapshots carry sample position, peaks, callback load, queue depth,
+underflows, and stream errors back to the control plane.
+
+Physical audio follows the same explicit safety lifecycle as other live output:
+
+1. Loading a project probes referenced audio without opening hardware.
+2. `ARM OUTPUTS` opens the selected device and starts a silent callback.
+3. GO pre-fills the bounded queue before enabling sample consumption.
+4. While audio is active, device sample position is the transport delta source.
+5. Disarm closes the stream. Device or callback failure pauses transport and preserves the
+   playhead.
 
 Device loss policy:
 
@@ -1530,6 +1549,10 @@ Each phase ends in a demonstrable vertical slice and automated tests.
 - Add CPAL backends, matrix routing, metering, and device recovery.
 - Make audio the master clock.
 - Add underflow telemetry and soak tests.
+- Keep video, DMX, and command sinks deterministic and simulated. Physical DMX remains Phase 6.
+- Treat the fast deterministic two-hour test as a software gate. Before Phase 3 is signed off for
+  production, repeat the reference program for two wall-clock hours on each supported WASAPI/ASIO
+  device profile and attach the telemetry log.
 
 **Exit:** multichannel audio performs the reference two-hour test with zero underflows.
 

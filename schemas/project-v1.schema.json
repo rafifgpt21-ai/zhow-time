@@ -296,6 +296,40 @@
         },
         "locked": {
           "type": "boolean"
+        },
+        "audio": {
+          "$ref": "#/$defs/audioTrackSettings"
+        }
+      }
+    },
+    "audioTrackSettings": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["gainDb", "pan", "outputChannels"],
+      "properties": {
+        "assetId": {
+          "$ref": "#/$defs/id"
+        },
+        "gainDb": {
+          "type": "number",
+          "minimum": -96,
+          "maximum": 24
+        },
+        "pan": {
+          "type": "number",
+          "minimum": -1,
+          "maximum": 1
+        },
+        "outputChannels": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 64,
+          "uniqueItems": true,
+          "items": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 64
+          }
         }
       }
     }

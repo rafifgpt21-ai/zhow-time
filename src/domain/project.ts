@@ -57,6 +57,12 @@ export interface ProjectTrack {
   enabled: boolean;
   muted: boolean;
   locked: boolean;
+  audio?: {
+    assetId?: string;
+    gainDb: number;
+    pan: number;
+    outputChannels: number[];
+  };
 }
 
 export interface PlaybackEvent {
@@ -218,12 +224,23 @@ export function validateProject(value: unknown): ValidationIssue[] {
         });
       }
       event.tracks.forEach((track, trackIndex) => {
-        addUniqueId(
-          ids,
-          track.id,
-          `/eventGroups/${groupIndex}/events/${eventIndex}/tracks/${trackIndex}/id`,
-          issues,
-        );
+        const trackPath = `/eventGroups/${groupIndex}/events/${eventIndex}/tracks/${trackIndex}`;
+        addUniqueId(ids, track.id, `${trackPath}/id`, issues);
+        if (track.audio && track.type !== 'audio') {
+          issues.push({
+            path: `${trackPath}/audio`,
+            message: 'Audio settings are valid only on audio tracks',
+          });
+        }
+        if (track.audio?.assetId) {
+          const asset = project.assets.find((candidate) => candidate.id === track.audio?.assetId);
+          if (!asset || asset.kind !== 'audio') {
+            issues.push({
+              path: `${trackPath}/audio/assetId`,
+              message: 'Audio track must reference an audio asset in this project',
+            });
+          }
+        }
       });
     });
   });
@@ -259,6 +276,15 @@ export function createPhaseTwoDemoShow(project: ZhowProject): ZhowProject {
       enabled: true,
       muted: false,
       locked: false,
+      ...(type === 'audio'
+        ? {
+            audio: {
+              gainDb: 0,
+              pan: 0,
+              outputChannels: [1, 2],
+            },
+          }
+        : {}),
     }));
   const event = (
     name: string,

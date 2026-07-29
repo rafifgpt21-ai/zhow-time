@@ -13,7 +13,7 @@ use zhow_domain::ZhowProject;
 use zhow_protocol::v1::Envelope;
 use zhow_protocol::v1::envelope::Payload;
 use zhow_protocol::v1::{
-    EngineSnapshot, Heartbeat, Hello, LoadShowPlan, PlaybackAction, PlaybackCommand,
+    AudioStatus, EngineSnapshot, Heartbeat, Hello, LoadShowPlan, PlaybackAction, PlaybackCommand,
     PlaybackCommandResult,
 };
 use zhow_protocol::{PROTOCOL_VERSION, envelope, read_envelope, write_envelope};
@@ -94,6 +94,31 @@ pub struct EngineSnapshotDto {
     event_duration_tick: String,
     last_command_sequence: String,
     last_command_id: String,
+    audio: Option<AudioStatusDto>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AudioStatusDto {
+    backend: String,
+    device_id: String,
+    device_name: String,
+    sample_rate: u32,
+    channels: u32,
+    buffer_frames: u32,
+    sample_position: String,
+    project_tick: String,
+    underflows: String,
+    stream_errors: String,
+    callback_load: f32,
+    queue_depth_frames: String,
+    online: bool,
+    recovering: bool,
+    playing: bool,
+    peaks: Vec<f32>,
+    media_ready: u32,
+    media_faults: u32,
+    fault: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -152,10 +177,14 @@ pub fn subscribe_engine(
 pub fn load_playback_plan(
     state: tauri::State<'_, Arc<EngineBridge>>,
     project: ZhowProject,
+    project_path: String,
 ) -> Result<(), String> {
     project.validate().map_err(|error| error.to_string())?;
     let project_json = serde_json::to_string(&project).map_err(|error| error.to_string())?;
-    let message = envelope(Payload::LoadShowPlan(LoadShowPlan { project_json }));
+    let message = envelope(Payload::LoadShowPlan(LoadShowPlan {
+        project_json,
+        project_path,
+    }));
     *state
         .latest_plan
         .lock()
@@ -416,6 +445,33 @@ impl From<EngineSnapshot> for EngineSnapshotDto {
             event_duration_tick: snapshot.event_duration_tick.to_string(),
             last_command_sequence: snapshot.last_command_sequence.to_string(),
             last_command_id: snapshot.last_command_id,
+            audio: snapshot.audio.map(Into::into),
+        }
+    }
+}
+
+impl From<AudioStatus> for AudioStatusDto {
+    fn from(status: AudioStatus) -> Self {
+        Self {
+            backend: status.backend,
+            device_id: status.device_id,
+            device_name: status.device_name,
+            sample_rate: status.sample_rate,
+            channels: status.channels,
+            buffer_frames: status.buffer_frames,
+            sample_position: status.sample_position.to_string(),
+            project_tick: status.project_tick.to_string(),
+            underflows: status.underflows.to_string(),
+            stream_errors: status.stream_errors.to_string(),
+            callback_load: status.callback_load,
+            queue_depth_frames: status.queue_depth_frames.to_string(),
+            online: status.online,
+            recovering: status.recovering,
+            playing: status.playing,
+            peaks: status.peaks,
+            media_ready: status.media_ready,
+            media_faults: status.media_faults,
+            fault: status.fault,
         }
     }
 }

@@ -120,6 +120,18 @@ pub struct Track {
     pub enabled: bool,
     pub muted: bool,
     pub locked: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio: Option<AudioTrackSettings>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AudioTrackSettings {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asset_id: Option<Uuid>,
+    pub gain_db: f32,
+    pub pan: f32,
+    pub output_channels: Vec<u16>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -239,6 +251,41 @@ impl ZhowProject {
                     if invalid_name(&track.name) {
                         return Err(ValidationError::InvalidTrack(track.id));
                     }
+                    if let Some(audio) = &track.audio {
+                        if track.kind != TrackKind::Audio
+                            || !audio.gain_db.is_finite()
+                            || !(-96.0..=24.0).contains(&audio.gain_db)
+                            || !audio.pan.is_finite()
+                            || !(-1.0..=1.0).contains(&audio.pan)
+                            || audio.output_channels.is_empty()
+                            || audio.output_channels.len() > 64
+                            || audio
+                                .output_channels
+                                .iter()
+                                .any(|channel| !(1..=64).contains(channel))
+                        {
+                            return Err(ValidationError::InvalidAudioTrack(track.id));
+                        }
+                        let mut outputs = HashSet::new();
+                        if !audio
+                            .output_channels
+                            .iter()
+                            .all(|channel| outputs.insert(*channel))
+                        {
+                            return Err(ValidationError::InvalidAudioTrack(track.id));
+                        }
+                        if let Some(asset_id) = audio.asset_id {
+                            let valid_asset = self.assets.iter().any(|asset| {
+                                asset.id == asset_id && matches!(asset.kind, AssetKind::Audio)
+                            });
+                            if !valid_asset {
+                                return Err(ValidationError::InvalidAudioTrackAsset {
+                                    track_id: track.id,
+                                    asset_id,
+                                });
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -287,6 +334,10 @@ pub enum ValidationError {
     InvalidEvent(Uuid),
     #[error("track {0} has invalid metadata")]
     InvalidTrack(Uuid),
+    #[error("audio track {0} has invalid gain, pan, or routing")]
+    InvalidAudioTrack(Uuid),
+    #[error("audio track {track_id} references missing or non-audio asset {asset_id}")]
+    InvalidAudioTrackAsset { track_id: Uuid, asset_id: Uuid },
     #[error("duplicate project object id {0}")]
     DuplicateId(Uuid),
     #[error("event {0} must have a positive duration")]

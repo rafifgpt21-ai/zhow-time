@@ -157,6 +157,12 @@ impl Default for PlaybackMachine {
 }
 
 impl PlaybackMachine {
+    pub fn pause_for_output_fault(&mut self) {
+        if self.transport == TransportState::Playing {
+            self.transport = TransportState::Paused;
+        }
+    }
+
     pub fn load_project(&mut self, project: &ZhowProject) {
         self.groups = project
             .event_groups

@@ -56,6 +56,7 @@ message EngineSnapshot {
   int64 event_duration_tick = 15;
   uint64 last_command_sequence = 16;
   string last_command_id = 17;
+  AudioStatus audio = 18;
 }
 
 message DeviceStatus {
@@ -73,6 +74,29 @@ message ProtocolError {
 
 message LoadShowPlan {
   string project_json = 1;
+  string project_path = 2;
+}
+
+message AudioStatus {
+  string backend = 1;
+  string device_id = 2;
+  string device_name = 3;
+  uint32 sample_rate = 4;
+  uint32 channels = 5;
+  uint32 buffer_frames = 6;
+  uint64 sample_position = 7;
+  int64 project_tick = 8;
+  uint64 underflows = 9;
+  uint64 stream_errors = 10;
+  float callback_load = 11;
+  uint64 queue_depth_frames = 12;
+  bool online = 13;
+  bool recovering = 14;
+  bool playing = 15;
+  repeated float peaks = 16;
+  uint32 media_ready = 17;
+  uint32 media_faults = 18;
+  string fault = 19;
 }
 
 enum PlaybackAction {

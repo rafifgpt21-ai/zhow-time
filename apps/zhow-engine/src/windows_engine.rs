@@ -18,6 +18,8 @@ use zhow_scheduler::{PlaybackCommand, PlaybackCommandKind, PlaybackMachine, Play
 use zhow_test_support::{DeviceKind, SimulatedDevice, phase_zero_devices};
 use zhow_timebase::{PROJECT_TICKS_PER_SECOND, TimelineTick};
 
+use crate::audio_engine::AudioController;
+
 const STEP_INTERVAL: Duration = Duration::from_millis(250);
 const STEP_TICKS: i64 = PROJECT_TICKS_PER_SECOND / 4;
 const ORPHAN_TIMEOUT: Duration = Duration::from_secs(10);
@@ -30,6 +32,7 @@ struct EngineState {
     started_at: Instant,
     devices: Vec<SimulatedDevice>,
     playback: Mutex<PlaybackMachine>,
+    audio: Mutex<AudioController>,
 }
 
 impl EngineState {
@@ -42,6 +45,7 @@ impl EngineState {
             started_at: Instant::now(),
             devices: phase_zero_devices(),
             playback: Mutex::new(PlaybackMachine::default()),
+            audio: Mutex::new(AudioController::new()),
         }
     }
 
@@ -51,14 +55,43 @@ impl EngineState {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .snapshot();
+        let audio = self
+            .audio
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .status();
+        let clock_source = if audio.playing {
+            "audio-sample-position"
+        } else {
+            "deterministic-manual-clock"
+        };
+        let mut devices: Vec<_> = self
+            .devices
+            .iter()
+            .filter(|device| !matches!(device.kind, DeviceKind::Audio))
+            .map(to_wire_device)
+            .collect();
+        devices.insert(
+            0,
+            DeviceStatus {
+                id: audio.device_id.clone(),
+                kind: "audio".into(),
+                name: audio.device_name.clone(),
+                online: audio.online,
+                detail: format!(
+                    "{} Hz · {} channels · {} frame buffer",
+                    audio.sample_rate, audio.channels, audio.buffer_frames
+                ),
+            },
+        );
         EngineSnapshot {
             engine_session_id: self.session_id.clone(),
             engine_version: env!("CARGO_PKG_VERSION").into(),
             revision: self.revision.load(Ordering::Acquire),
             tick: self.tick.load(Ordering::Acquire),
-            clock_source: "deterministic-manual-clock".into(),
+            clock_source: clock_source.into(),
             monotonic_ms: self.started_at.elapsed().as_millis() as u64,
-            devices: self.devices.iter().map(to_wire_device).collect(),
+            devices,
             playback_mode: playback.mode.as_str().into(),
             transport_state: playback.transport.as_str().into(),
             outputs_armed: playback.armed,
@@ -69,6 +102,7 @@ impl EngineState {
             event_duration_tick: playback.event_duration_tick.get(),
             last_command_sequence: playback.last_command_sequence,
             last_command_id: playback.last_command_id,
+            audio: Some(audio),
         }
     }
 
@@ -92,7 +126,7 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     info!(
         session_id = %state.session_id,
         pipe = %pipe_name,
-        "starting Phase 2 playback engine"
+        "starting Phase 3 audio-first playback engine"
     );
 
     tokio::spawn(run_fixed_clock(state.clone()));
@@ -123,12 +157,34 @@ async fn run_fixed_clock(state: Arc<EngineState>) {
 
     loop {
         timer.tick().await;
-        state.tick.fetch_add(STEP_TICKS, Ordering::AcqRel);
-        state
+        let playback = state
             .playback
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .advance(TimelineTick::new(STEP_TICKS));
+            .snapshot();
+        let audio_step = state
+            .audio
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .sync(
+                playback.live_event_id,
+                playback.staged_event_id,
+                playback.armed && playback.transport.as_str() == "playing",
+            );
+
+        let mut machine = state
+            .playback
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if audio_step.output_fault {
+            machine.pause_for_output_fault();
+        } else if let Some(delta_tick) = audio_step.delta_tick {
+            state.tick.fetch_add(delta_tick, Ordering::AcqRel);
+            machine.advance(TimelineTick::new(delta_tick));
+        } else {
+            state.tick.fetch_add(STEP_TICKS, Ordering::AcqRel);
+            machine.advance(TimelineTick::new(STEP_TICKS));
+        }
         state.revision.fetch_add(1, Ordering::AcqRel);
     }
 }
@@ -148,7 +204,7 @@ async fn run_orphan_watchdog(state: Arc<EngineState>) {
         if elapsed > ORPHAN_TIMEOUT {
             warn!(
                 timeout_ms = ORPHAN_TIMEOUT.as_millis(),
-                "controller heartbeat expired; stopping Phase 2 engine"
+                "controller heartbeat expired; stopping Phase 3 engine"
             );
             std::process::exit(0);
         }
@@ -204,6 +260,11 @@ async fn handle_client(
                                     .lock()
                                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                                     .load_project(&project);
+                                state
+                                    .audio
+                                    .lock()
+                                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                    .load_project(&project, &plan.project_path);
                                 state.revision.fetch_add(1, Ordering::AcqRel);
                                 write_snapshot(&mut writer, &state).await?;
                             }
@@ -317,11 +378,28 @@ fn apply_playback_command(
     let sequence = command.sequence;
     let parsed = parse_playback_command(command);
     let outcome = match parsed {
-        Ok(command) => state
-            .playback
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .apply(command),
+        Ok(command) => {
+            if let PlaybackCommandKind::SetArmed(armed) = &command.kind
+                && let Err(error) = state
+                    .audio
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .set_armed(*armed)
+            {
+                return PlaybackCommandResult {
+                    command_id,
+                    sequence,
+                    accepted: false,
+                    duplicate: false,
+                    message: format!("audio output could not be armed: {error}"),
+                };
+            }
+            state
+                .playback
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .apply(command)
+        }
         Err(message) => {
             return PlaybackCommandResult {
                 command_id,

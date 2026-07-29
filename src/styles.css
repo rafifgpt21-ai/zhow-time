@@ -704,10 +704,6 @@ select {
   .playback-inspector {
     grid-template-columns: 1fr 1fr;
   }
-
-  .output-meter-grid {
-    display: none;
-  }
 }
 
 @media (prefers-reduced-motion: reduce) {

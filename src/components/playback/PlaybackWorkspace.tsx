@@ -8,11 +8,17 @@ import {
   validateProject,
 } from '../../domain/project';
 import { loadPlaybackPlan, sendPlaybackCommand } from '../../engine/engineClient';
-import { formatTick, type PlaybackCommand, type PlaybackMode } from '../../protocol/engine';
+import {
+  formatTick,
+  type AudioStatus,
+  type PlaybackCommand,
+  type PlaybackMode,
+} from '../../protocol/engine';
 import { useEngineStore } from '../../store/engineStore';
 
 interface PlaybackWorkspaceProps {
   project: ZhowProject;
+  projectPath: string;
   onProjectChange: (project: ZhowProject) => void;
   onMessage: (message: string) => void;
 }
@@ -23,7 +29,12 @@ interface Diagnostic {
   detail: string;
 }
 
-export function PlaybackWorkspace({ project, onProjectChange, onMessage }: PlaybackWorkspaceProps) {
+export function PlaybackWorkspace({
+  project,
+  projectPath,
+  onProjectChange,
+  onMessage,
+}: PlaybackWorkspaceProps) {
   const connection = useEngineStore((state) => state.connection);
   const snapshot = useEngineStore((state) => state.snapshot);
   const lastCommandResult = useEngineStore((state) => state.lastCommandResult);
@@ -31,10 +42,10 @@ export function PlaybackWorkspace({ project, onProjectChange, onMessage }: Playb
   const [activeGroupId, setActiveGroupId] = useState(project.eventGroups[0]?.id ?? null);
 
   useEffect(() => {
-    void loadPlaybackPlan(project).catch((error: unknown) => {
+    void loadPlaybackPlan(project, projectPath).catch((error: unknown) => {
       onMessage(error instanceof Error ? error.message : 'Playback plan failed to load');
     });
-  }, [onMessage, project]);
+  }, [onMessage, project, projectPath]);
 
   useEffect(() => {
     const reported = BigInt(snapshot?.lastCommandSequence ?? '0');
@@ -42,8 +53,8 @@ export function PlaybackWorkspace({ project, onProjectChange, onMessage }: Playb
   }, [snapshot?.lastCommandSequence]);
 
   const diagnostics = useMemo(
-    () => buildDiagnostics(project, connection, snapshot?.devices ?? []),
-    [connection, project, snapshot?.devices],
+    () => buildDiagnostics(project, connection, snapshot?.devices ?? [], snapshot?.audio ?? null),
+    [connection, project, snapshot?.audio, snapshot?.devices],
   );
   const hasBlocking = diagnostics.some((item) => item.severity === 'blocking');
   const activeGroup =
@@ -99,18 +110,20 @@ export function PlaybackWorkspace({ project, onProjectChange, onMessage }: Playb
     return (
       <section className="playback-empty">
         <div>
-          <span>PHASE 2 PLAYBACK</span>
+          <span>PHASE 3 AUDIO PLAYBACK</span>
           <strong>No events in this project</strong>
           <p>
-            Create a deterministic demo show to test groups, staging, transport, and every
-            next-action without opening stage hardware.
+            Create a deterministic demo show with audio routing, staging, transport, and every
+            next-action. Audio hardware opens only after ARM OUTPUTS.
           </p>
           <button
             type="button"
             className="primary-button"
             onClick={() => {
               onProjectChange(createPhaseTwoDemoShow(project));
-              onMessage('Demo show created with simulated A/V, DMX, and command tracks');
+              onMessage(
+                'Demo show created with routed audio and simulated video, DMX, and commands',
+              );
             }}
           >
             Create Demo Show
@@ -226,17 +239,20 @@ export function PlaybackWorkspace({ project, onProjectChange, onMessage }: Playb
       <section className="playback-inspector">
         <EventInspector title="NOW PLAYING" event={live} readonly />
         <EventInspector title="INSPECT / STAGING" event={staged} />
-        <div className="output-meter-grid">
-          {(['audio', 'video', 'dmx', 'control'] as const).map((kind) => {
-            const device = snapshot?.devices.find((item) => item.kind === kind);
-            return (
-              <div key={kind}>
-                <span>{kind === 'dmx' ? 'DMX · VIRTUAL' : kind}</span>
-                <meter min="0" max="1" value={device?.online ? 0.72 : 0} />
-                <small>{device?.online ? 'SIM READY' : 'OFFLINE'}</small>
-              </div>
-            );
-          })}
+        <div className="output-monitor">
+          <AudioMonitor audio={snapshot?.audio ?? null} armed={snapshot?.outputsArmed ?? false} />
+          <div className="simulated-output-strip">
+            {(['video', 'dmx', 'control'] as const).map((kind) => {
+              const device = snapshot?.devices.find((item) => item.kind === kind);
+              return (
+                <div key={kind}>
+                  <span>{kind === 'dmx' ? 'DMX · VIRTUAL' : kind}</span>
+                  <i className={device?.online ? 'sink-online' : 'sink-offline'} />
+                  <small>{device?.online ? 'SIM' : 'OFF'}</small>
+                </div>
+              );
+            })}
+          </div>
         </div>
       </section>
 
@@ -244,7 +260,7 @@ export function PlaybackWorkspace({ project, onProjectChange, onMessage }: Playb
         <div className="preflight-heading">
           <div>
             <span>PREFLIGHT</span>
-            <strong>{hasBlocking ? 'NOT READY' : 'SIMULATION READY'}</strong>
+            <strong>{hasBlocking ? 'NOT READY' : 'AUDIO READY'}</strong>
           </div>
           <b className={hasBlocking ? 'preflight-blocked' : 'preflight-ready'}>
             {diagnostics.filter((item) => item.severity === 'blocking').length} BLOCK
@@ -343,7 +359,7 @@ function EventInspector({
         <dt>Next</dt>
         <dd>{event ? formatNextAction(event.nextAction) : '—'}</dd>
         <dt>Tracks</dt>
-        <dd>{event?.tracks.length ?? 0} simulated</dd>
+        <dd>{event?.tracks.length ?? 0} · audio routed / other sinks simulated</dd>
         <dt>Policy</dt>
         <dd>{readonly ? 'Engine-owned / read-only' : 'Selection only; GO changes live'}</dd>
       </dl>
@@ -351,10 +367,61 @@ function EventInspector({
   );
 }
 
+function AudioMonitor({ audio, armed }: { audio: AudioStatus | null; armed: boolean }) {
+  const peaks = audio?.peaks.slice(0, 8) ?? [];
+  const channelCount = Math.max(2, Math.min(8, audio?.channels ?? 2));
+  while (peaks.length < channelCount) peaks.push(0);
+  return (
+    <section className="audio-monitor" aria-label="Audio engine telemetry">
+      <div className="audio-monitor-heading">
+        <span>AUDIO ENGINE</span>
+        <strong>{audio?.deviceName ?? 'Telemetry unavailable'}</strong>
+        <b className={audio?.online ? 'status-ok' : 'status-fault'}>
+          {audio?.recovering ? 'RECOVERING' : armed ? (audio?.online ? 'OPEN' : 'FAULT') : 'SAFE'}
+        </b>
+      </div>
+      <div className="audio-meter-bank">
+        {peaks.map((peak, index) => (
+          <div key={index}>
+            <i
+              style={
+                {
+                  '--peak': `${Math.min(100, Math.max(0, peak * 100))}%`,
+                } as React.CSSProperties
+              }
+            />
+            <small>{index + 1}</small>
+          </div>
+        ))}
+      </div>
+      <dl className="audio-stats">
+        <dt>FORMAT</dt>
+        <dd>{audio ? `${audio.sampleRate / 1000} kHz / ${audio.channels} ch` : '—'}</dd>
+        <dt>BUFFER</dt>
+        <dd>{audio?.bufferFrames ? `${audio.bufferFrames} fr` : 'default'}</dd>
+        <dt>CALLBACK</dt>
+        <dd>{audio ? `${(audio.callbackLoad * 100).toFixed(1)}%` : '—'}</dd>
+        <dt>QUEUE</dt>
+        <dd>{audio ? `${audio.queueDepthFrames} fr` : '—'}</dd>
+        <dt>XRUN / ERR</dt>
+        <dd
+          className={audio?.underflows !== '0' || audio?.streamErrors !== '0' ? 'status-fault' : ''}
+        >
+          {audio ? `${audio.underflows} / ${audio.streamErrors}` : '—'}
+        </dd>
+        <dt>MEDIA</dt>
+        <dd>{audio ? `${audio.mediaReady} ready / ${audio.mediaFaults} fault` : '—'}</dd>
+      </dl>
+      {audio?.fault && <output className="audio-fault">{audio.fault}</output>}
+    </section>
+  );
+}
+
 function buildDiagnostics(
   project: ZhowProject,
   connection: string,
   devices: Array<{ kind: string; online: boolean }>,
+  audio: AudioStatus | null,
 ): Diagnostic[] {
   const eventCount = project.eventGroups.reduce((total, group) => total + group.events.length, 0);
   const issues = validateProject(project);
@@ -365,6 +432,28 @@ function buildDiagnostics(
       severity: connection === 'connected' ? 'info' : 'blocking',
       label: 'Playback engine',
       detail: connection === 'connected' ? 'Telemetry connected' : `Engine ${connection}`,
+    },
+    {
+      severity: audio?.online ? 'info' : 'blocking',
+      label: 'Audio output',
+      detail: audio?.online
+        ? `${audio.backend} · ${audio.sampleRate} Hz · ${audio.channels} channel(s)`
+        : audio?.fault || 'No output device is available',
+    },
+    {
+      severity:
+        audio && (audio.underflows !== '0' || audio.streamErrors !== '0') ? 'blocking' : 'info',
+      label: 'Audio real-time health',
+      detail: audio
+        ? `${audio.underflows} underflow(s) · ${audio.streamErrors} stream error(s)`
+        : 'Waiting for telemetry',
+    },
+    {
+      severity: audio && audio.mediaFaults > 0 ? 'warning' : 'info',
+      label: 'Audio media probe',
+      detail: audio
+        ? `${audio.mediaReady} decoded reference(s) · ${audio.mediaFaults} unresolved`
+        : 'Waiting for project scan',
     },
     {
       severity: issues.length === 0 ? 'info' : 'blocking',

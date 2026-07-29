@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  createPhaseTwoDemoShow,
   createProject,
   parseProject,
   serializeProject,
@@ -44,6 +45,20 @@ describe('project domain', () => {
     expect(validateProject(project)).toContainEqual({
       path: '/meta/frameRate',
       message: 'Unsupported frame-rate combination',
+    });
+  });
+
+  it('rejects an audio track bound to a missing media asset', () => {
+    const project = createPhaseTwoDemoShow(createProject(input));
+    const track = project.eventGroups[0]?.events[0]?.tracks.find(
+      (candidate) => candidate.type === 'audio',
+    );
+    if (!track?.audio) throw new Error('demo audio track is missing');
+    track.audio.assetId = '0198fe5b-ecb3-7d21-8db8-7ba9039d3999';
+
+    expect(validateProject(project)).toContainEqual({
+      path: '/eventGroups/0/events/0/tracks/1/audio/assetId',
+      message: 'Audio track must reference an audio asset in this project',
     });
   });
 });

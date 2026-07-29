@@ -9,8 +9,10 @@ serde_json.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 uuid.workspace = true
+zhow-audio = { path = "../../crates/zhow-audio" }
 zhow-domain = { path = "../../crates/zhow-domain" }
 zhow-observability = { path = "../../crates/zhow-observability" }
+zhow-project = { path = "../../crates/zhow-project" }
 zhow-protocol = { path = "../../crates/zhow-protocol" }
 zhow-scheduler = { path = "../../crates/zhow-scheduler" }
 zhow-test-support = { path = "../../crates/zhow-test-support" }
