@@ -3,6 +3,7 @@ dist/
 coverage/
 target/
 src-tauri/target/
+src-tauri/gen/
 *.log
 *.tsbuildinfo
 .DS_Store

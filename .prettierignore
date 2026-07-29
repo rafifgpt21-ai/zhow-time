@@ -3,5 +3,6 @@ dist/
 coverage/
 node_modules/
 pnpm-lock.yaml
+schemas/golden/**/*.zhow
+src-tauri/gen/
 target/
-

@@ -8,10 +8,11 @@ fn main() {
         std::env::set_var("PROTOC", protoc);
     }
 
-    prost_build::Config::new()
+    let mut config = prost_build::Config::new();
+    config.boxed(".zhow.v1.Envelope.payload.snapshot");
+    config
         .compile_protos(&[proto], &["../../schemas"])
         .expect("engine protocol compiles");
 
     println!("cargo:rerun-if-changed={proto}");
 }
-

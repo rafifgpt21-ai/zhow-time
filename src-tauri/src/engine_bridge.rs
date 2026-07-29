@@ -1,16 +1,21 @@
 use std::path::PathBuf;
 use std::process::Command;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tauri::ipc::Channel;
-use tokio::sync::watch;
+use tokio::sync::{broadcast, watch};
 use tokio::time::{MissedTickBehavior, interval, sleep};
 use tracing::warn;
 use uuid::Uuid;
+use zhow_domain::ZhowProject;
+use zhow_protocol::v1::Envelope;
 use zhow_protocol::v1::envelope::Payload;
-use zhow_protocol::v1::{EngineSnapshot, Heartbeat, Hello};
+use zhow_protocol::v1::{
+    EngineSnapshot, Heartbeat, Hello, LoadShowPlan, PlaybackAction, PlaybackCommand,
+    PlaybackCommandResult,
+};
 use zhow_protocol::{PROTOCOL_VERSION, envelope, read_envelope, write_envelope};
 
 #[derive(Debug)]
@@ -18,6 +23,8 @@ pub struct EngineBridge {
     pipe_name: String,
     authentication_token: String,
     updates: watch::Sender<EngineEvent>,
+    outgoing: broadcast::Sender<Envelope>,
+    latest_plan: Mutex<Option<Envelope>>,
 }
 
 impl EngineBridge {
@@ -26,11 +33,14 @@ impl EngineBridge {
             status: ConnectionStatus::Connecting,
             message: "Starting native playback engine".into(),
         });
+        let (outgoing, _) = broadcast::channel(128);
 
         Self {
             pipe_name: format!(r"\\.\pipe\zhow-time-engine-{}", std::process::id()),
             authentication_token: Uuid::new_v4().to_string(),
             updates,
+            outgoing,
+            latest_plan: Mutex::new(None),
         }
     }
 
@@ -47,7 +57,10 @@ pub enum EngineEvent {
         message: String,
     },
     Snapshot {
-        snapshot: EngineSnapshotDto,
+        snapshot: Box<EngineSnapshotDto>,
+    },
+    CommandResult {
+        result: PlaybackCommandResultDto,
     },
 }
 
@@ -71,6 +84,16 @@ pub struct EngineSnapshotDto {
     clock_source: String,
     monotonic_ms: String,
     devices: Vec<DeviceStatusDto>,
+    playback_mode: String,
+    transport_state: String,
+    outputs_armed: bool,
+    active_group_id: Option<String>,
+    live_event_id: Option<String>,
+    staged_event_id: Option<String>,
+    event_elapsed_tick: String,
+    event_duration_tick: String,
+    last_command_sequence: String,
+    last_command_id: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -81,6 +104,27 @@ pub struct DeviceStatusDto {
     name: String,
     online: bool,
     detail: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlaybackCommandResultDto {
+    command_id: String,
+    sequence: String,
+    accepted: bool,
+    duplicate: bool,
+    message: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlaybackCommandDto {
+    command_id: String,
+    sequence: String,
+    action: String,
+    event_id: Option<String>,
+    mode: Option<String>,
+    armed: Option<bool>,
 }
 
 #[tauri::command]
@@ -102,6 +146,57 @@ pub fn subscribe_engine(
     });
 
     Ok(())
+}
+
+#[tauri::command]
+pub fn load_playback_plan(
+    state: tauri::State<'_, Arc<EngineBridge>>,
+    project: ZhowProject,
+) -> Result<(), String> {
+    project.validate().map_err(|error| error.to_string())?;
+    let project_json = serde_json::to_string(&project).map_err(|error| error.to_string())?;
+    let message = envelope(Payload::LoadShowPlan(LoadShowPlan { project_json }));
+    *state
+        .latest_plan
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(message.clone());
+    let _ = state.outgoing.send(message);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn send_playback_command(
+    state: tauri::State<'_, Arc<EngineBridge>>,
+    command: PlaybackCommandDto,
+) -> Result<(), String> {
+    let action = match command.action.as_str() {
+        "go" => PlaybackAction::Go,
+        "pause" => PlaybackAction::Pause,
+        "resume" => PlaybackAction::Resume,
+        "stop" => PlaybackAction::Stop,
+        "previous" => PlaybackAction::Previous,
+        "stage" => PlaybackAction::Stage,
+        "setMode" => PlaybackAction::SetMode,
+        "setArmed" => PlaybackAction::SetArmed,
+        _ => return Err(format!("unsupported playback action {}", command.action)),
+    };
+    let sequence = command
+        .sequence
+        .parse::<u64>()
+        .map_err(|_| "command sequence must be an unsigned integer")?;
+    let message = envelope(Payload::PlaybackCommand(PlaybackCommand {
+        command_id: command.command_id,
+        sequence,
+        action: action.into(),
+        event_id: command.event_id.unwrap_or_default(),
+        mode: command.mode.unwrap_or_default(),
+        armed: command.armed.unwrap_or(false),
+    }));
+    state
+        .outgoing
+        .send(message)
+        .map(|_| ())
+        .map_err(|_| "native engine is not connected".into())
 }
 
 pub async fn run_manager(bridge: Arc<EngineBridge>) {
@@ -174,6 +269,7 @@ async fn connect_and_stream(
     })?;
 
     let (mut reader, mut writer) = tokio::io::split(pipe);
+    let mut outgoing = bridge.outgoing.subscribe();
     let hello = envelope(Payload::Hello(Hello {
         authentication_token: bridge.authentication_token.clone(),
         client_name: "zhow-time-tauri-shell".into(),
@@ -181,6 +277,14 @@ async fn connect_and_stream(
         maximum_protocol_version: PROTOCOL_VERSION,
     }));
     write_envelope(&mut writer, &hello).await?;
+    let latest_plan = bridge
+        .latest_plan
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    if let Some(plan) = latest_plan {
+        write_envelope(&mut writer, &plan).await?;
+    }
 
     let mut heartbeat_timer = interval(Duration::from_secs(1));
     heartbeat_timer.set_missed_tick_behavior(MissedTickBehavior::Skip);
@@ -198,7 +302,12 @@ async fn connect_and_stream(
                     }
                     Some(Payload::Snapshot(snapshot)) => {
                         bridge.publish(EngineEvent::Snapshot {
-                            snapshot: snapshot.into(),
+                            snapshot: Box::new((*snapshot).into()),
+                        });
+                    }
+                    Some(Payload::PlaybackCommandResult(result)) => {
+                        bridge.publish(EngineEvent::CommandResult {
+                            result: result.into(),
                         });
                     }
                     Some(Payload::Error(error)) => {
@@ -212,6 +321,17 @@ async fn connect_and_stream(
                     client_monotonic_ms: 0,
                 }));
                 write_envelope(&mut writer, &heartbeat).await?;
+            }
+            outgoing_message = outgoing.recv() => {
+                match outgoing_message {
+                    Ok(message) => write_envelope(&mut writer, &message).await?,
+                    Err(broadcast::error::RecvError::Lagged(skipped)) => {
+                        warn!(skipped, "engine command queue lagged");
+                    }
+                    Err(broadcast::error::RecvError::Closed) => {
+                        return Err("engine command queue closed".into());
+                    }
+                }
             }
         }
     }
@@ -286,6 +406,32 @@ impl From<EngineSnapshot> for EngineSnapshotDto {
                     detail: device.detail,
                 })
                 .collect(),
+            playback_mode: snapshot.playback_mode,
+            transport_state: snapshot.transport_state,
+            outputs_armed: snapshot.outputs_armed,
+            active_group_id: non_empty(snapshot.active_group_id),
+            live_event_id: non_empty(snapshot.live_event_id),
+            staged_event_id: non_empty(snapshot.staged_event_id),
+            event_elapsed_tick: snapshot.event_elapsed_tick.to_string(),
+            event_duration_tick: snapshot.event_duration_tick.to_string(),
+            last_command_sequence: snapshot.last_command_sequence.to_string(),
+            last_command_id: snapshot.last_command_id,
         }
     }
+}
+
+impl From<PlaybackCommandResult> for PlaybackCommandResultDto {
+    fn from(result: PlaybackCommandResult) -> Self {
+        Self {
+            command_id: result.command_id,
+            sequence: result.sequence.to_string(),
+            accepted: result.accepted,
+            duplicate: result.duplicate,
+            message: result.message,
+        }
+    }
+}
+
+fn non_empty(value: String) -> Option<String> {
+    (!value.is_empty()).then_some(value)
 }

@@ -12,4 +12,3 @@ fn main() {
     eprintln!("Phase 0 native engine currently supports Windows only");
     std::process::exit(2);
 }
-

@@ -165,7 +165,10 @@ mod tests {
 
     #[test]
     fn checked_tick_math_does_not_overflow() {
-        assert_eq!(TimelineTick::new(i64::MAX).checked_add(TimelineTick::new(1)), None);
+        assert_eq!(
+            TimelineTick::new(i64::MAX).checked_add(TimelineTick::new(1)),
+            None
+        );
         assert_eq!(
             TimelineTick::new(10).checked_sub(TimelineTick::new(4)),
             Some(TimelineTick::new(6))

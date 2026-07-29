@@ -9,11 +9,14 @@ use tracing::{info, warn};
 use uuid::Uuid;
 use zhow_protocol::v1::envelope::Payload;
 use zhow_protocol::v1::{
-    DeviceStatus, EngineSnapshot, Heartbeat, Hello, ProtocolError as WireProtocolError, Welcome,
+    DeviceStatus, EngineSnapshot, Heartbeat, Hello, PlaybackAction,
+    PlaybackCommand as WirePlaybackCommand, PlaybackCommandResult,
+    ProtocolError as WireProtocolError, Welcome,
 };
 use zhow_protocol::{PROTOCOL_VERSION, envelope, read_envelope, write_envelope};
+use zhow_scheduler::{PlaybackCommand, PlaybackCommandKind, PlaybackMachine, PlaybackMode};
 use zhow_test_support::{DeviceKind, SimulatedDevice, phase_zero_devices};
-use zhow_timebase::PROJECT_TICKS_PER_SECOND;
+use zhow_timebase::{PROJECT_TICKS_PER_SECOND, TimelineTick};
 
 const STEP_INTERVAL: Duration = Duration::from_millis(250);
 const STEP_TICKS: i64 = PROJECT_TICKS_PER_SECOND / 4;
@@ -26,6 +29,7 @@ struct EngineState {
     last_heartbeat: Mutex<Instant>,
     started_at: Instant,
     devices: Vec<SimulatedDevice>,
+    playback: Mutex<PlaybackMachine>,
 }
 
 impl EngineState {
@@ -37,10 +41,16 @@ impl EngineState {
             last_heartbeat: Mutex::new(Instant::now()),
             started_at: Instant::now(),
             devices: phase_zero_devices(),
+            playback: Mutex::new(PlaybackMachine::default()),
         }
     }
 
     fn snapshot(&self) -> EngineSnapshot {
+        let playback = self
+            .playback
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .snapshot();
         EngineSnapshot {
             engine_session_id: self.session_id.clone(),
             engine_version: env!("CARGO_PKG_VERSION").into(),
@@ -49,6 +59,16 @@ impl EngineState {
             clock_source: "deterministic-manual-clock".into(),
             monotonic_ms: self.started_at.elapsed().as_millis() as u64,
             devices: self.devices.iter().map(to_wire_device).collect(),
+            playback_mode: playback.mode.as_str().into(),
+            transport_state: playback.transport.as_str().into(),
+            outputs_armed: playback.armed,
+            active_group_id: optional_uuid(playback.active_group_id),
+            live_event_id: optional_uuid(playback.live_event_id),
+            staged_event_id: optional_uuid(playback.staged_event_id),
+            event_elapsed_tick: playback.event_elapsed_tick.get(),
+            event_duration_tick: playback.event_duration_tick.get(),
+            last_command_sequence: playback.last_command_sequence,
+            last_command_id: playback.last_command_id,
         }
     }
 
@@ -72,7 +92,7 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     info!(
         session_id = %state.session_id,
         pipe = %pipe_name,
-        "starting Phase 0 playback engine"
+        "starting Phase 2 playback engine"
     );
 
     tokio::spawn(run_fixed_clock(state.clone()));
@@ -104,6 +124,11 @@ async fn run_fixed_clock(state: Arc<EngineState>) {
     loop {
         timer.tick().await;
         state.tick.fetch_add(STEP_TICKS, Ordering::AcqRel);
+        state
+            .playback
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .advance(TimelineTick::new(STEP_TICKS));
         state.revision.fetch_add(1, Ordering::AcqRel);
     }
 }
@@ -123,7 +148,7 @@ async fn run_orphan_watchdog(state: Arc<EngineState>) {
         if elapsed > ORPHAN_TIMEOUT {
             warn!(
                 timeout_ms = ORPHAN_TIMEOUT.as_millis(),
-                "controller heartbeat expired; stopping Phase 0 engine"
+                "controller heartbeat expired; stopping Phase 2 engine"
             );
             std::process::exit(0);
         }
@@ -170,6 +195,37 @@ async fn handle_client(
                     Some(Payload::SnapshotRequest(_)) => {
                         write_snapshot(&mut writer, &state).await?;
                     }
+                    Some(Payload::LoadShowPlan(plan)) => {
+                        match serde_json::from_str::<zhow_domain::ZhowProject>(&plan.project_json) {
+                            Ok(project) => {
+                                project.validate()?;
+                                state
+                                    .playback
+                                    .lock()
+                                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                    .load_project(&project);
+                                state.revision.fetch_add(1, Ordering::AcqRel);
+                                write_snapshot(&mut writer, &state).await?;
+                            }
+                            Err(error) => {
+                                let error = envelope(Payload::Error(WireProtocolError {
+                                    code: "invalid_show_plan".into(),
+                                    message: error.to_string(),
+                                }));
+                                write_envelope(&mut writer, &error).await?;
+                            }
+                        }
+                    }
+                    Some(Payload::PlaybackCommand(command)) => {
+                        let result = apply_playback_command(&state, command);
+                        write_envelope(
+                            &mut writer,
+                            &envelope(Payload::PlaybackCommandResult(result)),
+                        )
+                        .await?;
+                        state.revision.fetch_add(1, Ordering::AcqRel);
+                        write_snapshot(&mut writer, &state).await?;
+                    }
                     _ => {
                         let error = envelope(Payload::Error(WireProtocolError {
                             code: "unsupported_message".into(),
@@ -205,7 +261,11 @@ async fn write_snapshot<W>(
 where
     W: tokio::io::AsyncWrite + Unpin,
 {
-    write_envelope(writer, &envelope(Payload::Snapshot(state.snapshot()))).await
+    write_envelope(
+        writer,
+        &envelope(Payload::Snapshot(Box::new(state.snapshot()))),
+    )
+    .await
 }
 
 async fn send_error(
@@ -247,4 +307,73 @@ fn to_wire_device(device: &SimulatedDevice) -> DeviceStatus {
         online: device.online,
         detail: device.detail.clone(),
     }
+}
+
+fn apply_playback_command(
+    state: &EngineState,
+    command: WirePlaybackCommand,
+) -> PlaybackCommandResult {
+    let command_id = command.command_id.clone();
+    let sequence = command.sequence;
+    let parsed = parse_playback_command(command);
+    let outcome = match parsed {
+        Ok(command) => state
+            .playback
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .apply(command),
+        Err(message) => {
+            return PlaybackCommandResult {
+                command_id,
+                sequence,
+                accepted: false,
+                duplicate: false,
+                message,
+            };
+        }
+    };
+
+    PlaybackCommandResult {
+        command_id,
+        sequence,
+        accepted: outcome.accepted,
+        duplicate: outcome.duplicate,
+        message: outcome.message,
+    }
+}
+
+fn parse_playback_command(command: WirePlaybackCommand) -> Result<PlaybackCommand, String> {
+    if command.command_id.trim().is_empty() {
+        return Err("command_id is required".into());
+    }
+    let action = PlaybackAction::try_from(command.action)
+        .map_err(|_| "unsupported playback action".to_string())?;
+    let kind = match action {
+        PlaybackAction::Go => PlaybackCommandKind::Go,
+        PlaybackAction::Pause => PlaybackCommandKind::Pause,
+        PlaybackAction::Resume => PlaybackCommandKind::Resume,
+        PlaybackAction::Stop => PlaybackCommandKind::Stop,
+        PlaybackAction::Previous => PlaybackCommandKind::Previous,
+        PlaybackAction::Stage => PlaybackCommandKind::Stage(
+            Uuid::parse_str(&command.event_id).map_err(|_| "invalid event_id".to_string())?,
+        ),
+        PlaybackAction::SetMode => PlaybackCommandKind::SetMode(match command.mode.as_str() {
+            "edit" => PlaybackMode::Edit,
+            "rehearsal" => PlaybackMode::Rehearsal,
+            "live" => PlaybackMode::Live,
+            _ => return Err("mode must be edit, rehearsal, or live".into()),
+        }),
+        PlaybackAction::SetArmed => PlaybackCommandKind::SetArmed(command.armed),
+        PlaybackAction::Unspecified => return Err("playback action is required".into()),
+    };
+
+    Ok(PlaybackCommand {
+        command_id: command.command_id,
+        sequence: command.sequence,
+        kind,
+    })
+}
+
+fn optional_uuid(value: Option<Uuid>) -> String {
+    value.map_or_else(String::new, |id| id.to_string())
 }

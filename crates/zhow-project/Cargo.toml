@@ -5,9 +5,16 @@ edition.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+atomicwrites = "0.4"
+serde.workspace = true
 serde_json.workspace = true
+sha2 = "0.10"
 thiserror.workspace = true
+uuid.workspace = true
+walkdir = "2.5"
+zip = { version = "2.4", default-features = false, features = ["deflate"] }
 zhow-domain = { path = "../zhow-domain" }
 
 [dev-dependencies]
+tempfile = "3"
 uuid.workspace = true

@@ -1,0 +1,36 @@
+{
+  "schemaVersion": 1,
+  "projectId": "0198fe5b-ecb3-7d21-8db8-7ba9039d356d",
+  "meta": {
+    "title": "Phase One",
+    "description": null,
+    "createdAt": "2026-07-29T00:00:00Z",
+    "modifiedAt": "2026-07-29T00:00:00Z",
+    "appVersion": "0.1.0",
+    "frameRate": {
+      "numerator": 60000,
+      "denominator": 1000,
+      "dropFrame": false
+    },
+    "sampleRate": 48000,
+    "canvas": {
+      "width": 1920,
+      "height": 1080
+    }
+  },
+  "settings": {
+    "masterVolume": 1,
+    "masterOpacity": 1,
+    "masterDimmer": 1
+  },
+  "tempoMap": [
+    {
+      "startTick": "0",
+      "microsecondsPerQuarter": 500000,
+      "timeSignatureNumerator": 4,
+      "timeSignatureDenominator": 4
+    }
+  ],
+  "assets": [],
+  "eventGroups": []
+}

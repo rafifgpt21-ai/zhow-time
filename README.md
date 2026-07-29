@@ -1,12 +1,12 @@
 # ZhowTime
 
 ZhowTime is a Windows-first show-control application for synchronized audio, video, DMX, and
-external control cues. The project is currently in Phase 0: architecture and deterministic engine
-foundations.
+external control cues. Phase 0 foundations, Phase 1 project data, and the Phase 2 simulated
+playback workspace are implemented.
 
 The full product and architecture specification is in [design.md](./design.md).
 
-## Phase 0 capabilities
+## Current capabilities
 
 - React 19 and strict TypeScript frontend running in Tauri v2.
 - Separate `zhow-engine` Rust process on Windows.
@@ -18,6 +18,18 @@ The full product and architecture specification is in [design.md](./design.md).
 - Project v1 JSON Schema and Rust domain validation foundation.
 - Structured JSON logging foundation.
 - Unit, integration, formatting, linting, and CI configuration.
+- Dense, function-first project launcher inspired by professional editing and playback workstations.
+- Project creation, validation, recent-project management, pinning, search, and reopening.
+- Atomic native saves with backup files plus independent autosave/recovery data.
+- Asset status indexing and manual relinking.
+- Checksum-verified `.zhowpkg` import/export with bounded, traversal-safe extraction.
+- Shared project v1 golden corpus exercised by TypeScript and Rust tests.
+- Deterministic engine-owned playback state machine with auto-advance, wait-for-GO, loop, and stop.
+- Idempotent operator commands with stable IDs and monotonic sequence telemetry.
+- Compact horizontal event chain with independent live and staged selections.
+- Edit, Rehearsal, and guarded Live modes with explicit simulated-output arming.
+- Preflight diagnostics, transport shortcuts, Now/Staging inspectors, and simulated output meters.
+- Physical DMX integration is intentionally scheduled after the audio and video engines.
 
 ## Prerequisites
 
@@ -67,9 +79,9 @@ pnpm rust:check
 apps/zhow-engine/          isolated native playback process
 crates/zhow-domain/        project entities and domain validation
 crates/zhow-observability/ structured logging initialization
-crates/zhow-project/       project parsing/serialization foundation
+crates/zhow-project/       persistence, recovery, asset scanning, packages
 crates/zhow-protocol/      generated protobuf messages and bounded framing
-crates/zhow-scheduler/     clock abstractions
+crates/zhow-scheduler/     clocks and deterministic playback state machine
 crates/zhow-test-support/  fake devices and deterministic test helpers
 crates/zhow-timebase/      exact integer timeline primitives
 schemas/                   canonical project and engine contracts
@@ -79,9 +91,14 @@ src-tauri/                 Tauri shell and engine bridge
 
 ## Current limitations
 
-- Native engine transport is Windows-only in Phase 0.
+- Native engine transport is Windows-only.
 - The clock and devices are simulated; no stage hardware is opened.
 - Installer bundling is intentionally disabled until the engine sidecar packaging/signing path is
   finalized.
 - Phase 0 orphan handling stops the simulated engine after ten seconds without a shell heartbeat.
-  Live Mode gets a separate configurable policy in Phase 6.
+  Live Mode gets a separate configurable policy in Phase 7.
+- The browser development build emulates project persistence with local storage. Atomic filesystem
+  saves, native file dialogs, complete asset packaging, and folder import are desktop-only.
+
+See [docs/phase-2-status.md](./docs/phase-2-status.md) for the current implementation and
+verification record.

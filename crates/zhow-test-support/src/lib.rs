@@ -60,4 +60,3 @@ mod tests {
         assert!(devices.iter().all(|device| device.online));
     }
 }
-

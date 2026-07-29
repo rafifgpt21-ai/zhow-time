@@ -1,5 +1,6 @@
-import { act, render, screen } from '@testing-library/react';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { beforeEach, describe, expect, it } from 'vitest';
 
 import { formatTick, PROJECT_TICKS_PER_SECOND } from '../protocol/engine';
 import { useEngineStore } from '../store/engineStore';
@@ -7,31 +8,35 @@ import { App } from './App';
 
 describe('App', () => {
   beforeEach(() => {
-    vi.useFakeTimers();
+    localStorage.clear();
     useEngineStore.getState().reset();
     delete window.__TAURI_INTERNALS__;
   });
 
-  afterEach(() => {
-    vi.useRealTimers();
-  });
-
-  it('connects to the deterministic browser engine preview', async () => {
+  it('shows the dense launcher and opens a new browser project', async () => {
+    const user = userEvent.setup();
     render(<App />);
 
-    await act(async () => {
-      await Promise.resolve();
-    });
+    expect(screen.getByText('Project Launcher')).toBeVisible();
+    expect(screen.getByRole('table', { name: 'Recent projects' })).toBeVisible();
+    expect(await screen.findByText('4 devices ready')).toBeVisible();
 
-    expect(screen.getByText('Native engine telemetry is live')).toBeVisible();
-    expect(screen.getByText('00:00:00.000')).toBeVisible();
-    expect(screen.getByText('Simulated 16-channel audio')).toBeVisible();
+    await user.click(screen.getByRole('button', { name: /New Project/ }));
+    expect(screen.getByText('Project settings')).toBeVisible();
 
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(250);
-    });
+    await user.clear(screen.getByLabelText('Name'));
+    await user.type(screen.getByLabelText('Name'), 'Opening Night');
+    await user.click(screen.getByRole('button', { name: 'Create Project' }));
 
-    expect(screen.getByText('00:00:00.250')).toBeVisible();
+    expect(await screen.findByText('No events in this project')).toBeVisible();
+    expect(screen.getAllByText('Opening Night').length).toBeGreaterThan(0);
+
+    await user.click(screen.getByRole('button', { name: 'Create Demo Show' }));
+    expect((await screen.findAllByText('House Open')).length).toBeGreaterThan(0);
+    expect(screen.getByText('DMX safety boundary')).toBeVisible();
+
+    await user.click(screen.getByRole('button', { name: 'GO' }));
+    expect((await screen.findAllByText('PLAYING')).length).toBeGreaterThan(0);
   });
 });
 

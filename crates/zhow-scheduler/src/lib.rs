@@ -1,8 +1,14 @@
 //! Scheduler primitives that remain independent from device adapters.
 
+mod playback;
+
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::Instant;
 
+pub use playback::{
+    CommandOutcome, PlaybackCommand, PlaybackCommandKind, PlaybackMachine, PlaybackMode,
+    PlaybackSnapshot, TransportState,
+};
 use zhow_timebase::{PROJECT_TICKS_PER_SECOND, TimelineTick};
 
 pub trait Clock: Send + Sync {
@@ -72,8 +78,10 @@ mod tests {
     #[test]
     fn manual_clock_advances_deterministically() {
         let clock = ManualClock::new(TimelineTick::ZERO);
-        assert_eq!(clock.advance(TimelineTick::new(17_640_000)).get(), 17_640_000);
+        assert_eq!(
+            clock.advance(TimelineTick::new(17_640_000)).get(),
+            17_640_000
+        );
         assert_eq!(clock.now().get(), 17_640_000);
     }
 }
-

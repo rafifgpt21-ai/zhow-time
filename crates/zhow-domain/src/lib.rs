@@ -10,7 +10,7 @@ use zhow_timebase::{FrameRate, TimelineTick};
 pub const CURRENT_SCHEMA_VERSION: u32 = 1;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ZhowProject {
     pub schema_version: u32,
     pub project_id: Uuid,
@@ -22,7 +22,7 @@ pub struct ZhowProject {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ProjectMeta {
     pub title: String,
     pub description: Option<String>,
@@ -35,14 +35,14 @@ pub struct ProjectMeta {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Canvas {
     pub width: u32,
     pub height: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ProjectSettings {
     pub master_volume: f32,
     pub master_opacity: f32,
@@ -50,7 +50,7 @@ pub struct ProjectSettings {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TempoSegment {
     pub start_tick: TimelineTick,
     pub microseconds_per_quarter: u32,
@@ -59,14 +59,17 @@ pub struct TempoSegment {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Asset {
     pub id: Uuid,
     pub kind: AssetKind,
     pub display_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub relative_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub absolute_path_hint: Option<String>,
     pub byte_length: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sha256: Option<String>,
 }
 
@@ -80,7 +83,7 @@ pub enum AssetKind {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct EventGroup {
     pub id: Uuid,
     pub name: String,
@@ -89,7 +92,7 @@ pub struct EventGroup {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PlaybackEvent {
     pub id: Uuid,
     pub name: String,
@@ -98,7 +101,7 @@ pub struct PlaybackEvent {
     pub tracks: Vec<Track>,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum NextAction {
     AutoAdvance,
@@ -108,7 +111,7 @@ pub enum NextAction {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Track {
     pub id: Uuid,
     pub name: String,
@@ -119,7 +122,7 @@ pub struct Track {
     pub locked: bool,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum TrackKind {
     Video,
@@ -136,10 +139,24 @@ impl ZhowProject {
         if self.meta.title.trim().is_empty() {
             return Err(ValidationError::EmptyProjectTitle);
         }
+        if self.meta.title.chars().count() > 200
+            || self
+                .meta
+                .description
+                .as_ref()
+                .is_some_and(|description| description.chars().count() > 4_000)
+            || self.meta.app_version.chars().count() > 40
+        {
+            return Err(ValidationError::InvalidMetadata);
+        }
         if self.tempo_map.is_empty() {
             return Err(ValidationError::MissingTempoMap);
         }
-        if self.meta.canvas.width == 0 || self.meta.canvas.height == 0 {
+        if self.meta.canvas.width == 0
+            || self.meta.canvas.height == 0
+            || self.meta.canvas.width > 16_384
+            || self.meta.canvas.height > 16_384
+        {
             return Err(ValidationError::InvalidCanvas);
         }
         if !matches!(self.meta.sample_rate, 44_100 | 48_000 | 96_000) {
@@ -164,24 +181,74 @@ impl ZhowProject {
         let mut ids = HashSet::new();
         ids.insert(self.project_id);
 
+        let mut previous_tempo_tick = None;
+        for segment in &self.tempo_map {
+            if previous_tempo_tick.is_some_and(|previous| segment.start_tick <= previous)
+                || !(10_000..=60_000_000).contains(&segment.microseconds_per_quarter)
+                || !(1..=32).contains(&segment.time_signature_numerator)
+                || !matches!(segment.time_signature_denominator, 1 | 2 | 4 | 8 | 16 | 32)
+            {
+                return Err(ValidationError::InvalidTempoMap);
+            }
+            previous_tempo_tick = Some(segment.start_tick);
+        }
+
         for asset in &self.assets {
             ensure_unique(&mut ids, asset.id)?;
+            if asset.display_name.trim().is_empty()
+                || asset.display_name.chars().count() > 260
+                || asset
+                    .relative_path
+                    .as_ref()
+                    .is_some_and(|path| path.chars().count() > 4_096)
+                || asset
+                    .absolute_path_hint
+                    .as_ref()
+                    .is_some_and(|path| path.chars().count() > 4_096)
+                || asset.byte_length.len() > 20
+                || !asset.byte_length.bytes().all(|byte| byte.is_ascii_digit())
+                || asset.byte_length.parse::<u64>().is_err()
+                || asset.sha256.as_ref().is_some_and(|checksum| {
+                    checksum.len() != 64 || !checksum.bytes().all(|byte| byte.is_ascii_hexdigit())
+                })
+            {
+                return Err(ValidationError::InvalidAsset(asset.id));
+            }
         }
         for group in &self.event_groups {
             ensure_unique(&mut ids, group.id)?;
+            if invalid_name(&group.name)
+                || group.color.len() != 7
+                || !group.color.starts_with('#')
+                || !group.color[1..]
+                    .bytes()
+                    .all(|byte| byte.is_ascii_hexdigit())
+            {
+                return Err(ValidationError::InvalidEventGroup(group.id));
+            }
             for event in &group.events {
                 ensure_unique(&mut ids, event.id)?;
+                if invalid_name(&event.name) {
+                    return Err(ValidationError::InvalidEvent(event.id));
+                }
                 if event.duration_tick <= TimelineTick::ZERO {
                     return Err(ValidationError::InvalidEventDuration(event.id));
                 }
                 for track in &event.tracks {
                     ensure_unique(&mut ids, track.id)?;
+                    if invalid_name(&track.name) {
+                        return Err(ValidationError::InvalidTrack(track.id));
+                    }
                 }
             }
         }
 
         Ok(())
     }
+}
+
+fn invalid_name(value: &str) -> bool {
+    value.trim().is_empty() || value.chars().count() > 200
 }
 
 fn ensure_unique(ids: &mut HashSet<Uuid>, id: Uuid) -> Result<(), ValidationError> {
@@ -198,8 +265,12 @@ pub enum ValidationError {
     UnsupportedSchema(u32),
     #[error("project title must not be empty")]
     EmptyProjectTitle,
+    #[error("project metadata exceeds supported limits")]
+    InvalidMetadata,
     #[error("project must contain a tempo map")]
     MissingTempoMap,
+    #[error("tempo map is invalid or not strictly ordered")]
+    InvalidTempoMap,
     #[error("canvas dimensions must be positive")]
     InvalidCanvas,
     #[error("unsupported sample rate {0}")]
@@ -208,6 +279,14 @@ pub enum ValidationError {
     InvalidFrameRate,
     #[error("master values must be finite and between zero and one")]
     InvalidMasterValue,
+    #[error("asset {0} has invalid metadata")]
+    InvalidAsset(Uuid),
+    #[error("event group {0} has invalid metadata")]
+    InvalidEventGroup(Uuid),
+    #[error("event {0} has invalid metadata")]
+    InvalidEvent(Uuid),
+    #[error("track {0} has invalid metadata")]
+    InvalidTrack(Uuid),
     #[error("duplicate project object id {0}")]
     DuplicateId(Uuid),
     #[error("event {0} must have a positive duration")]

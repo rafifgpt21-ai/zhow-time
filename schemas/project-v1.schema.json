@@ -76,7 +76,7 @@
           "maxLength": 200
         },
         "description": {
-          "type": "string",
+          "type": ["string", "null"],
           "maxLength": 4000
         },
         "createdAt": {

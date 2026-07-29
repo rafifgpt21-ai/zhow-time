@@ -1,7 +1,6 @@
 //! Shared structured logging initialization.
 
 use tracing_subscriber::EnvFilter;
-use tracing_subscriber::util::SubscriberInitExt;
 
 pub fn init_json(service_name: &str) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let filter = EnvFilter::try_from_default_env()

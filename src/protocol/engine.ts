@@ -1,6 +1,8 @@
 export const PROJECT_TICKS_PER_SECOND = 70_560_000n;
 
 export type EngineConnection = 'connecting' | 'connected' | 'degraded' | 'disconnected';
+export type PlaybackMode = 'edit' | 'rehearsal' | 'live';
+export type TransportState = 'stopped' | 'playing' | 'paused' | 'waiting';
 
 export interface DeviceStatus {
   id: string;
@@ -19,11 +21,39 @@ export interface EngineSnapshot {
   clockSource: string;
   monotonicMs: string;
   devices: DeviceStatus[];
+  playbackMode: PlaybackMode;
+  transportState: TransportState;
+  outputsArmed: boolean;
+  activeGroupId: string | null;
+  liveEventId: string | null;
+  stagedEventId: string | null;
+  eventElapsedTick: string;
+  eventDurationTick: string;
+  lastCommandSequence: string;
+  lastCommandId: string;
+}
+
+export interface PlaybackCommandResult {
+  commandId: string;
+  sequence: string;
+  accepted: boolean;
+  duplicate: boolean;
+  message: string;
+}
+
+export interface PlaybackCommand {
+  commandId: string;
+  sequence: string;
+  action: 'go' | 'pause' | 'resume' | 'stop' | 'previous' | 'stage' | 'setMode' | 'setArmed';
+  eventId?: string;
+  mode?: PlaybackMode;
+  armed?: boolean;
 }
 
 export type EngineEvent =
   | { type: 'connection'; status: EngineConnection; message: string }
-  | { type: 'snapshot'; snapshot: EngineSnapshot };
+  | { type: 'snapshot'; snapshot: EngineSnapshot }
+  | { type: 'commandResult'; result: PlaybackCommandResult };
 
 export function formatTick(tick: string): string {
   const value = BigInt(tick);

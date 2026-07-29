@@ -4,8 +4,8 @@
 
 | Field | Value |
 | --- | --- |
-| Status | Draft for implementation |
-| Document version | 1.0 |
+| Status | Active implementation specification |
+| Document version | 1.1 |
 | Product target | Professional live performance and event playback |
 | Initial platform | Windows 10/11 x64 |
 | Application shell | Tauri v2, React, TypeScript |
@@ -97,104 +97,217 @@ The active mode must always be visible in the window chrome and encoded by both 
 
 ## 5. Experience Design
 
-### 5.1 Project Launcher
+### 5.1 Workstation UX direction
 
-The launcher appears before the main workspace and provides:
+ZhowTime uses the information density and task discipline associated with DaVinci Resolve, Cubase,
+and Ableton Live. The goal is not to copy their visual identity. The relevant patterns are:
 
-- New Project.
-- Open `.zhow`.
-- Import `.zhowpkg`.
-- Recent projects with pinning, search, last-opened time, and path.
-- Recovery of autosaved projects.
-- Clear reporting for missing files, incompatible schemas, and failed migrations.
+- **DaVinci Resolve:** task-oriented workspaces, persistent viewers, dense inspectors, and clear
+  separation between media organization and timeline work.
+- **Cubase:** precise track controls, scalable automation lanes, deep keyboard access, and
+  information-rich status bars.
+- **Ableton Live:** immediate state visibility, compact controls, restrained decoration, and
+  fast switching between performance and arrangement contexts.
 
-The New Project wizard requests:
+The resulting interface is a production workstation, not a marketing dashboard.
+
+#### Density rules
+
+1. Functional content should occupy at least 85% of the usable application interior at 1920×1080.
+2. Empty space exists only to separate control groups or improve target acquisition. Large hero
+   areas, decorative cards, oversized headings, blurred glass panels, and ornamental gradients are
+   prohibited in production workspaces.
+3. Use a 4 px base spacing unit. Normal control gaps are 4–8 px; section gaps are 8–12 px.
+4. The standard control height is 24 px, primary transport controls are 32–40 px, tabs are 26–28 px,
+   and the status bar is 20–22 px.
+5. Information is progressively disclosed through docked inspectors, tabs, and expandable rows,
+   not by navigating through modal screens.
+6. Text labels remain visible for high-risk and infrequent actions. Icons alone are reserved for
+   established transport and editing conventions and always have tooltips.
+7. Every dock can be resized, collapsed, moved to a supported edge, or restored through a saved
+   workspace preset.
+8. Dividers are one physical pixel where possible. Shadows, transparency, and animation are
+   minimized to reduce GPU composition cost and visual noise.
+
+#### Persistent application frame
+
+Every main workspace shares a compact frame:
+
+```text
+┌ Menu / project / undo / workspace switcher / engine and save state ──────────────┐ 28 px
+├ Transport / time / tempo / global output controls / warnings ────────────────────┤ 40 px
+├ Context toolbar: tools, snap, quantize, zoom, filters, view toggles ──────────────┤ 28 px
+├──────────────────────────── resizable workspace content ──────────────────────────┤
+├ Status: selection summary / clock / render load / devices / messages ─────────────┤ 22 px
+└────────────────────────────────────────────────────────────────────────────────────┘
+```
+
+The application frame does not change height when switching workspaces. Mode, armed state, unsaved
+state, engine connection, clock source, and blocking faults remain visible at all times.
+
+#### Workspace presets
+
+Built-in presets are:
+
+- **Playback:** event chain dominant, compact live inspector, meters visible.
+- **Programming:** timeline dominant, browser and inspector visible.
+- **Lighting:** fixture browser, patch, automation, and universe monitor emphasized.
+- **Audio:** arrangement, mixer, routing, and meters emphasized.
+- **Video Mapping:** stage preview, outputs, transform, and mapping inspector emphasized.
+- **Compact Laptop:** one side dock at a time with keyboard toggles.
+
+Panel geometry and visibility are stored per user, not in the show file. `Reset Workspace` always
+restores a usable layout.
+
+### 5.2 Project Launcher
+
+The launcher uses the full content area rather than a centered welcome card:
+
+```text
+┌ Actions 160 px ┬ Recent projects table (fluid) ┬ Details / recovery 300 px ┐
+│ New Project    │ Name | modified | location     │ selected project summary  │
+│ Open Project   │ pinned and searchable          │ schema / assets / backup   │
+│ Import Package │ keyboard-navigable rows        │ Open / Recover / Reveal    │
+└────────────────┴─────────────────────────────────┴───────────────────────────┘
+```
+
+The left action rail remains narrow. The recent-project table receives most of the width and supports
+pinning, text search, keyboard navigation, sortable modified time, and path display. The right detail
+pane reports project metadata, autosave availability, missing location, and last-open errors without
+opening a modal.
+
+New Project is a compact sheet or docked form with sensible defaults. Advanced hardware settings are
+collapsed initially because they can be configured later. Required fields are:
 
 - Project name and location.
 - Display frame rate: 24, 25, 29.97 drop/non-drop, 30, 50, 59.94 drop/non-drop, or 60.
 - Audio sample rate: 44.1, 48, or 96 kHz.
-- Initial canvas resolution and refresh target.
-- Initial DMX universe count.
-- Default output protocols.
+- Canvas resolution and refresh target.
 - Default tempo and time signature.
 
-No hardware device is permanently identified only by its display name. Stable device identifiers are stored where the operating system or driver provides them, with a user-editable fallback match rule.
+Optional initial DMX universes and output profiles are in an expandable `Hardware defaults` section.
+Validation is inline and does not erase entered values. `Enter` creates when the form is valid;
+`Escape` closes the sheet.
 
-### 5.2 Playback Workspace
+The launcher provides:
 
-The Playback Workspace is divided into three persistent zones.
+- New Project.
+- Open `.zhow`.
+- Import `.zhowpkg`.
+- Recent-project pinning, search, removal, and missing-location repair.
+- Recovery of autosaved projects.
+- Clear reporting for missing files, incompatible schemas, and failed migrations.
 
-#### Zone 1: navigation and global controls
+No hardware device is permanently identified only by its display name. Stable device identifiers are
+stored where the operating system or driver provides them, with a user-editable fallback match rule.
 
-- Event group tabs.
-- Search and jump-to-event.
-- Mode indicator: Edit, Rehearsal, Live, or Offline Preview.
-- Engine health and connection indicator.
-- Audio device, video outputs, and DMX interface summary.
-- Master audio level, video opacity, and DMX grand master.
-- Tempo display and tap tempo.
-- `STOP ALL` and `BLACKOUT` as separate actions.
+### 5.3 Playback Workspace
 
-`STOP ALL` stops playback and applies the configured end behavior. `BLACKOUT` immediately forces the DMX dimmer mask and video opacity to zero without destroying the current playhead state. Audio behavior for blackout is configurable and defaults to unchanged.
+Playback is optimized for rapid scanning rather than oversized cue cards. The event chain occupies
+the center and the live inspector uses a resizable bottom dock:
 
-#### Zone 2: horizontal event chain
+```text
+┌ Group tabs / filter / event count ────────────────────────────────────────────────┐
+├ Event 01 ┬ Event 02 PLAYING ┬ Event 03 NEXT ┬ Event 04 ┬ … horizontal virtualizer ┤ 55–70%
+│ compact  │ progress + time  │ warning/state │ compact  │                         │
+├ Now Playing / Inspect tabs ───────────────────────────────────────┬ meters/status ┤ 30–45%
+│ ruler, markers, loop, notes, outputs, next action                  │ A/V/DMX meters│
+└───────────────────────────────────────────────────────────────────┴───────────────┘
+```
+
+The operator can collapse the bottom inspector to a 28 px summary strip. The event chain then uses
+the released space. The meter dock is 160–240 px wide and may be hidden when another hardware meter
+is used.
+
+#### Group, filter, and global controls
+
+- Event group tabs and overflow menu.
+- Search, event-state filter, and jump-to-event.
+- Master audio, video opacity, and DMX grand master with numeric readouts.
+- Tempo and tap tempo.
+- Output-arm state and compact device summary.
+- Separate `STOP ALL` and `BLACKOUT` controls with guarded placement.
+
+`STOP ALL` stops playback and applies the configured end behavior. `BLACKOUT` immediately forces the
+DMX dimmer mask and video opacity to zero without destroying the current playhead state. Audio
+behavior for blackout is configurable and defaults to unchanged.
+
+#### Horizontal event chain
+
+Event blocks use a compact minimum width of approximately 180 px and expand only when the workspace
+has spare width. A 1920 px screen should show at least seven ordinary events without zooming. The
+chain is virtualized so only visible and overscan blocks exist in the DOM.
 
 Each event block contains:
 
-- Sequence number.
-- Event name and optional short label.
-- Duration.
+- Sequence number, name, duration, and optional short label.
 - Ready, loading, playing, paused, completed, skipped, or fault state.
-- Progress fill.
-- Next-action icon and label.
-- Warnings, missing assets, or unavailable output badges.
-- Optional operator notes.
+- Playback progress and remaining time when active.
+- Next-action icon and short label.
+- Consolidated warning badge with severity count.
+- Optional one-line operator note, hidden in the most compact density.
 
-Event block hit targets are intentionally separated:
+Block hit targets are intentionally separated:
 
-- **GO area:** triggers the event.
-- **Body area:** selects the event for inspection without changing playback.
+- **GO strip:** a consistent 32–40 px top or left strip triggers the event.
+- **Body:** selects for inspection without changing playback.
 - **Edit command:** opens the Timeline Workspace.
+- **Context menu:** exposes duplicate, move, color, preflight, and edit actions.
 
-During Live Mode, double-click is not used as the only way to perform a stage-affecting action. Keyboard `Space` maps to `GO` only when focus is not inside a text input and a configurable global shortcut policy permits it.
+During Live Mode, double-click is not used as the only way to perform a stage-affecting action.
+Keyboard `Space` maps to `GO` only when focus is not inside a text input and the shortcut policy
+permits it.
 
-#### Zone 3: live monitor and staging inspector
+#### Live monitor and staging inspector
 
 The two tabs are independent:
 
 - **NOW PLAYING** is read-only in Live Mode and follows the engine.
 - **INSPECT / STAGING** follows operator selection and never steals the live playhead.
 
-The inspector shows:
-
-- Current time, duration, and remaining time.
-- Loop region and pending loop-exit state.
-- Markers and cue points.
-- Active track and output status.
-- Next action.
-- Runtime warnings.
+The dock fits the time ruler, loop range, markers, next action, runtime warnings, and selected output
+status into one view. Secondary properties use a two-column property grid instead of vertically
+stacked form cards.
 
 #### Visual state requirements
 
-State must not rely on color alone. Every status combines text, iconography, and color. The current event, inspected event, next event, and last completed event must remain visually distinct.
+State must not rely on color alone. Every status combines text, iconography, border treatment, and
+color. The current event, inspected event, next event, and last completed event remain distinct.
+Playing state has the strongest visual hierarchy; selected-but-not-playing state must never resemble
+it.
 
-### 5.3 Timeline Workspace
+### 5.4 Timeline Workspace
 
-The Timeline Workspace contains:
+The Timeline Workspace uses a traditional DAW/NLE arrangement:
 
-- Time ruler with timecode, bars/beats, or seconds display.
-- Track list with stable ordering.
+```text
+┌ Browser 220 px ┬ Track headers 180–240 px ┬ Timeline canvas (fluid) ┬ Inspector 280 px ┐
+│ assets/fixture │ arm mute solo route       │ ruler, clips, curves   │ selected values   │
+│ search/filter  │ meters and disclosure     │ playhead and markers   │ tabs by context    │
+├────────────────┴────────────────────────────┴────────────────────────┴────────────────────┤
+│ Optional lower zone: mixer / keyframe editor / routing / media metadata                │
+└──────────────────────────────────────────────────────────────────────────────────────────┘
+```
+
+The timeline canvas always receives the largest flexible area. Side docks have strict minimum and
+maximum widths and collapse with single shortcuts. The lower zone opens only when requested and
+remembers its last useful height.
+
+The workspace contains:
+
+- Time ruler with timecode, bars/beats, samples, or seconds display.
+- Virtualized track list with stable ordering and fixed track headers.
 - Video, audio, DMX automation, and command tracks.
-- Playhead, selection range, loop range, and markers.
-- Snapping controls.
-- Zoom from full-event overview to sample/keyframe detail where practical.
-- Properties panel for event, track, clip, keyframe, fixture, and command editing.
+- Playhead, selection range, loop range, markers, and punch/preview range.
+- Persistent snap, grid, quantize, ripple, and zoom controls.
+- Contextual inspector for event, track, clip, keyframe, fixture, and command properties.
 - Undo/redo scoped to the draft document.
+- Overview/minimap only for large timelines, hidden otherwise.
 
 Editing operations include:
 
-- Move, trim, split, duplicate, delete, mute, solo, lock, and group.
-- Ripple behavior as an explicit toggle, off by default.
+- Move, trim, split, duplicate, delete, mute, solo, lock, group, and range selection.
+- Ripple behavior as an explicit visible toggle, off by default.
 - Keyframe interpolation: step, linear, and cubic Bezier.
 - Audio gain, pan, fades, routing, and optional EQ.
 - Video transform, crop, opacity, blend mode, four-corner mapping, and output assignment.
@@ -205,10 +318,24 @@ The editor may preview a draft, but `SAVE & APPLY` means:
 
 1. Validate the draft.
 2. Compile it into an immutable runtime plan.
-3. Report any error without changing live playback.
-4. Apply it immediately only if stopped, or at a safe boundary if running.
+3. Report errors in a docked Problems panel without changing live playback.
+4. Apply immediately only if stopped, or at a supported safe boundary if running.
 
-### 5.4 Keyboard and control surface behavior
+### 5.5 Interaction and input efficiency
+
+#### Selection and editing
+
+- Single click selects; `Ctrl` toggles; `Shift` extends ranges.
+- Inline numeric fields support direct typing, arrow-key increments, coarse/fine modifiers, and
+  expression input where safe.
+- Dragging shows exact delta and snap target in the status bar.
+- Context-sensitive commands appear near the pointer only when requested; permanent tools stay in
+  the toolbar.
+- Focus never jumps to another dock because engine telemetry updates.
+- Modals are reserved for destructive confirmation, file-system selection, and blocking migration
+  decisions.
+
+#### Keyboard and control surface behavior
 
 Default shortcuts:
 
@@ -222,8 +349,32 @@ Default shortcuts:
 | `Ctrl+Z` / `Ctrl+Shift+Z` | Undo/redo draft edits |
 | `F2` | Rename selected event |
 | `Ctrl+F` | Search events |
+| `F5` | Playback Workspace |
+| `F6` | Timeline Workspace |
+| `Ctrl+1` / `Ctrl+2` | Toggle left/right docks |
+| `Ctrl+J` | Toggle lower zone |
 
 Shortcuts are remappable. MIDI and OSC inputs can be mapped to commands through a learn screen. Live mappings require conflict detection and an input activity monitor.
+
+### 5.6 Rendering and responsiveness requirements
+
+- React renders application chrome and small control groups. The event chain is horizontally
+  virtualized; the track list is vertically virtualized; dense timeline content is canvas/WebGPU.
+- Engine telemetry is coalesced to at most 30 UI updates per second. Hidden meters and collapsed
+  panes do not subscribe to high-rate detail.
+- Stores use selectors so a playhead update does not rerender unrelated panels or every event block.
+- Canvas drawing is invalidation-based. Static grid, waveform, clip, and automation layers are
+  cached independently.
+- Use CSS containment on independent panes. Avoid `backdrop-filter`, large animated shadows, and
+  continuous layout-affecting animation in production workspaces.
+- Pane resizing updates lightweight preview geometry during drag and commits the full layout at the
+  end of the interaction.
+- Long lists remain responsive at 10,000 events/assets and 100 timeline tracks.
+- The minimum supported workspace is 1280×720. At smaller sizes, docks collapse rather than forcing
+  the timeline or event chain below usable dimensions.
+- A 1920×1080 Playback Workspace should show global status, at least seven normal events, the active
+  timeline/loop, next action, warnings, and output meters simultaneously.
+- Initial workspace switching target is below 100 ms with no engine interruption.
 
 ## 6. System Architecture
 
@@ -1368,6 +1519,8 @@ Each phase ends in a demonstrable vertical slice and automated tests.
 - Implement engine state machine and next actions.
 - Add transport shortcuts and command idempotency.
 - Add preflight diagnostics and mode/arm model.
+- Keep every device path virtual in this phase. Audio, video, DMX, and command tracks produce
+  deterministic simulated telemetry only; no physical DMX adapter or stage output is opened.
 
 **Exit:** a complete simulated show can be performed without timeline editing.
 
@@ -1380,27 +1533,7 @@ Each phase ends in a demonstrable vertical slice and automated tests.
 
 **Exit:** multichannel audio performs the reference two-hour test with zero underflows.
 
-### Phase 4 — DMX and fixtures
-
-- Add fixture snapshot schema and patch editor.
-- Add automation evaluation and HTP/LTP merge.
-- Add Enttec Pro and Art-Net first.
-- Add sACN and OpenDMX after adapter tests.
-- Add hot-plug recovery and virtual universe monitor.
-
-**Exit:** 16 simulated and supported hardware universes follow the audio clock and meet adapter-specific timing gates.
-
-### Phase 5 — timeline editor and loop logic
-
-- Implement virtualized/canvas timeline rendering.
-- Add track/clip editing, snapping, markers, and undo/redo.
-- Add tempo map and quantized loop exit.
-- Add DMX automation curves and command cues.
-- Add plan compilation and atomic safe apply.
-
-**Exit:** an event can be authored, validated, applied, and executed with deterministic loop behavior.
-
-### Phase 6 — video engine
+### Phase 4 — video engine
 
 - Add decode, pre-roll, software fallback, GPU upload, and composition.
 - Add native stage windows.
@@ -1409,6 +1542,29 @@ Each phase ends in a demonstrable vertical slice and automated tests.
 - Add AV sync and dropped-frame tests.
 
 **Exit:** reference 4K workload maintains audio integrity and reports video degradation correctly.
+
+### Phase 5 — timeline editor and loop logic
+
+- Implement virtualized/canvas timeline rendering.
+- Add track/clip editing, snapping, markers, and undo/redo.
+- Add tempo map and quantized loop exit.
+- Add simulated automation curves and command cues using the same adapter-neutral plan model that
+  later physical DMX output will consume.
+- Add plan compilation and atomic safe apply.
+
+**Exit:** an event can be authored, validated, applied, and executed with deterministic loop behavior.
+
+### Phase 6 — DMX and fixtures
+
+- Add fixture snapshot schema and patch editor.
+- Add automation evaluation and HTP/LTP merge.
+- Add Enttec Pro and Art-Net first.
+- Add sACN and OpenDMX after adapter tests.
+- Add hot-plug recovery and virtual universe monitor.
+- Synchronize physical universes to the already-proven audio master clock and video presentation
+  model; hardware DMX integration does not block the earlier audio/video milestones.
+
+**Exit:** 16 simulated and supported hardware universes follow the audio clock and meet adapter-specific timing gates.
 
 ### Phase 7 — hardening and production readiness
 

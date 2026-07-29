@@ -1,15 +1,66 @@
-import type { EngineEvent, EngineSnapshot } from '../protocol/engine';
+import type { PlaybackEvent, ZhowProject } from '../domain/project';
+import type {
+  EngineEvent,
+  EngineSnapshot,
+  PlaybackCommand,
+  PlaybackCommandResult,
+  PlaybackMode,
+  TransportState,
+} from '../protocol/engine';
 
 type EventListener = (event: EngineEvent) => void;
 
 const SIMULATED_STEP_TICKS = 17_640_000n;
+const listeners = new Set<EventListener>();
+const appliedCommandIds = new Set<string>();
+
+let simulationTimer: number | null = null;
+let simulationProject: ZhowProject | null = null;
+let simulationTick = 0n;
+let simulationRevision = 1n;
+let playbackMode: PlaybackMode = 'edit';
+let transportState: TransportState = 'stopped';
+let outputsArmed = false;
+let liveEventId: string | null = null;
+let stagedEventId: string | null = null;
+let eventElapsedTick = 0n;
+let lastCommandSequence = '0';
+let lastCommandId = '';
 
 export async function subscribeToEngine(listener: EventListener): Promise<() => void> {
   if (window.__TAURI_INTERNALS__) {
     return subscribeThroughTauri(listener);
   }
-
   return subscribeToBrowserSimulation(listener);
+}
+
+export async function loadPlaybackPlan(project: ZhowProject): Promise<void> {
+  if (window.__TAURI_INTERNALS__) {
+    const { invoke } = await import('@tauri-apps/api/core');
+    await invoke('load_playback_plan', { project });
+    return;
+  }
+
+  simulationProject = structuredClone(project);
+  transportState = 'stopped';
+  liveEventId = null;
+  stagedEventId = flattenedEvents()[0]?.event.id ?? null;
+  eventElapsedTick = 0n;
+  simulationRevision += 1n;
+  emitSnapshot();
+}
+
+export async function sendPlaybackCommand(command: PlaybackCommand): Promise<void> {
+  if (window.__TAURI_INTERNALS__) {
+    const { invoke } = await import('@tauri-apps/api/core');
+    await invoke('send_playback_command', { command });
+    return;
+  }
+
+  const result = applySimulatedCommand(command);
+  emit({ type: 'commandResult', result });
+  simulationRevision += 1n;
+  emitSnapshot();
 }
 
 async function subscribeThroughTauri(listener: EventListener): Promise<() => void> {
@@ -28,45 +79,226 @@ async function subscribeThroughTauri(listener: EventListener): Promise<() => voi
     status: 'connecting',
     message: 'Connecting to native playback engine',
   });
-
   await invoke('subscribe_engine', { onEvent: channel });
-
   return () => {
     active = false;
   };
 }
 
 function subscribeToBrowserSimulation(listener: EventListener): () => void {
-  let tick = 0n;
-  let revision = 1n;
-
+  listeners.add(listener);
   listener({
     type: 'connection',
     status: 'connected',
-    message: 'Browser preview using deterministic simulated engine',
+    message: 'Browser preview using deterministic simulated outputs',
   });
-  listener({ type: 'snapshot', snapshot: simulatedSnapshot(tick, revision) });
+  listener({ type: 'snapshot', snapshot: simulatedSnapshot() });
 
-  const interval = window.setInterval(() => {
-    tick += SIMULATED_STEP_TICKS;
-    revision += 1n;
-    listener({ type: 'snapshot', snapshot: simulatedSnapshot(tick, revision) });
-  }, 250);
+  if (simulationTimer === null) {
+    simulationTimer = window.setInterval(stepSimulation, 250);
+  }
 
   return () => {
-    window.clearInterval(interval);
+    listeners.delete(listener);
+    if (listeners.size === 0 && simulationTimer !== null) {
+      window.clearInterval(simulationTimer);
+      simulationTimer = null;
+    }
   };
 }
 
-function simulatedSnapshot(tick: bigint, revision: bigint): EngineSnapshot {
+function stepSimulation(): void {
+  simulationTick += SIMULATED_STEP_TICKS;
+  if (transportState === 'playing') {
+    advancePlayback(SIMULATED_STEP_TICKS);
+  }
+  simulationRevision += 1n;
+  emitSnapshot();
+}
+
+function advancePlayback(amount: bigint): void {
+  let remaining = amount;
+  while (transportState === 'playing' && remaining > 0n) {
+    const current = findEvent(liveEventId);
+    if (!current) {
+      stopSimulation();
+      return;
+    }
+    const duration = BigInt(current.event.durationTick);
+    const untilEnd = duration - eventElapsedTick;
+    if (remaining < untilEnd) {
+      eventElapsedTick += remaining;
+      return;
+    }
+    remaining -= untilEnd;
+    eventElapsedTick = duration;
+    completeEvent(current.event);
+  }
+}
+
+function completeEvent(event: PlaybackEvent): void {
+  const next = adjacentEvent(event.id, 1)?.event ?? null;
+  if (event.nextAction === 'autoAdvance' && next) {
+    liveEventId = next.id;
+    stagedEventId = adjacentEvent(next.id, 1)?.event.id ?? null;
+    eventElapsedTick = 0n;
+  } else if (event.nextAction === 'waitForGo') {
+    transportState = 'waiting';
+    stagedEventId = next?.id ?? null;
+  } else if (event.nextAction === 'loopEvent') {
+    eventElapsedTick = 0n;
+    stagedEventId = next?.id ?? null;
+  } else {
+    stopSimulation();
+  }
+}
+
+function applySimulatedCommand(command: PlaybackCommand): PlaybackCommandResult {
+  if (appliedCommandIds.has(command.commandId)) {
+    return result(command, true, true, 'command already applied');
+  }
+
+  let accepted = true;
+  let message = '';
+  switch (command.action) {
+    case 'setMode':
+      playbackMode = command.mode ?? playbackMode;
+      message = `mode set to ${playbackMode}`;
+      break;
+    case 'setArmed':
+      outputsArmed = command.armed ?? false;
+      message = outputsArmed ? 'simulated outputs armed' : 'outputs disarmed';
+      break;
+    case 'stage':
+      if (!findEvent(command.eventId ?? null)) {
+        accepted = false;
+        message = 'event does not exist in the loaded plan';
+      } else {
+        stagedEventId = command.eventId ?? null;
+        message = 'event staged';
+      }
+      break;
+    case 'go':
+      if (playbackMode === 'live' && !outputsArmed) {
+        accepted = false;
+        message = 'arm simulated outputs before GO in Live mode';
+      } else if (transportState === 'paused') {
+        transportState = 'playing';
+        message = 'playback resumed';
+      } else if (!stagedEventId) {
+        accepted = false;
+        message = 'no event is staged';
+      } else {
+        liveEventId = stagedEventId;
+        stagedEventId = adjacentEvent(liveEventId, 1)?.event.id ?? null;
+        eventElapsedTick = 0n;
+        transportState = 'playing';
+        message = 'GO accepted';
+      }
+      break;
+    case 'pause':
+      accepted = transportState === 'playing';
+      message = accepted ? 'playback paused' : 'transport is not playing';
+      if (accepted) transportState = 'paused';
+      break;
+    case 'resume':
+      accepted = transportState === 'paused';
+      message = accepted ? 'playback resumed' : 'transport is not paused';
+      if (accepted) transportState = 'playing';
+      break;
+    case 'stop':
+      stopSimulation();
+      message = 'transport stopped';
+      break;
+    case 'previous': {
+      const reference = stagedEventId ?? liveEventId;
+      const previous = reference ? adjacentEvent(reference, -1)?.event.id : null;
+      stagedEventId = previous ?? reference;
+      accepted = Boolean(stagedEventId);
+      message = accepted ? 'previous event staged' : 'no event is available';
+      break;
+    }
+  }
+
+  if (accepted) {
+    appliedCommandIds.add(command.commandId);
+    lastCommandId = command.commandId;
+    lastCommandSequence = command.sequence;
+  }
+  return result(command, accepted, false, message);
+}
+
+function stopSimulation(): void {
+  if (liveEventId) stagedEventId = liveEventId;
+  liveEventId = null;
+  eventElapsedTick = 0n;
+  transportState = 'stopped';
+}
+
+function result(
+  command: PlaybackCommand,
+  accepted: boolean,
+  duplicate: boolean,
+  message: string,
+): PlaybackCommandResult {
+  return {
+    commandId: command.commandId,
+    sequence: command.sequence,
+    accepted,
+    duplicate,
+    message,
+  };
+}
+
+function flattenedEvents() {
+  return (
+    simulationProject?.eventGroups.flatMap((group) =>
+      group.events.map((event) => ({ group, event })),
+    ) ?? []
+  );
+}
+
+function findEvent(eventId: string | null) {
+  return eventId ? flattenedEvents().find((item) => item.event.id === eventId) : undefined;
+}
+
+function adjacentEvent(eventId: string, offset: -1 | 1) {
+  const events = flattenedEvents();
+  const index = events.findIndex((item) => item.event.id === eventId);
+  return index >= 0 ? events[index + offset] : undefined;
+}
+
+function emit(event: EngineEvent): void {
+  listeners.forEach((listener) => {
+    listener(event);
+  });
+}
+
+function emitSnapshot(): void {
+  emit({ type: 'snapshot', snapshot: simulatedSnapshot() });
+}
+
+function simulatedSnapshot(): EngineSnapshot {
+  const current = findEvent(liveEventId);
+  const active = findEvent(stagedEventId) ?? current;
   return {
     engineSessionId: 'browser-simulation',
     engineVersion: '0.1.0-simulated',
     protocolVersion: 1,
-    revision: revision.toString(),
-    tick: tick.toString(),
+    revision: simulationRevision.toString(),
+    tick: simulationTick.toString(),
     clockSource: 'deterministic-manual-clock',
-    monotonicMs: ((tick * 1000n) / 70_560_000n).toString(),
+    monotonicMs: ((simulationTick * 1000n) / 70_560_000n).toString(),
+    playbackMode,
+    transportState,
+    outputsArmed,
+    activeGroupId: active?.group.id ?? null,
+    liveEventId,
+    stagedEventId,
+    eventElapsedTick: eventElapsedTick.toString(),
+    eventDurationTick: current?.event.durationTick ?? '0',
+    lastCommandSequence,
+    lastCommandId,
     devices: [
       {
         id: 'sim-audio',
@@ -85,9 +317,16 @@ function simulatedSnapshot(tick: bigint, revision: bigint): EngineSnapshot {
       {
         id: 'sim-dmx',
         kind: 'dmx',
-        name: 'Simulated DMX node',
+        name: 'Virtual DMX only',
         online: true,
-        detail: '16 universes · 44 Hz',
+        detail: '16 simulated universes · no hardware opened',
+      },
+      {
+        id: 'sim-control',
+        kind: 'control',
+        name: 'Simulated command sink',
+        online: true,
+        detail: 'Commands logged, never transmitted',
       },
     ],
   };

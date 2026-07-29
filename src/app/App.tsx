@@ -1,12 +1,19 @@
-import { useEffect } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 
+import { ProjectLauncher } from '../components/launcher/ProjectLauncher';
+import { ProjectWorkspace } from '../components/project/ProjectWorkspace';
 import { subscribeToEngine } from '../engine/engineClient';
-import { formatTick } from '../protocol/engine';
+import {
+  createProjectRepository,
+  type OpenProject,
+  type ProjectRepository,
+} from '../projects/projectRepository';
 import { useEngineStore } from '../store/engineStore';
 
 export function App() {
+  const repository = useMemo<ProjectRepository>(() => createProjectRepository(), []);
+  const [openProject, setOpenProject] = useState<OpenProject | null>(null);
   const connection = useEngineStore((state) => state.connection);
-  const connectionMessage = useEngineStore((state) => state.connectionMessage);
   const snapshot = useEngineStore((state) => state.snapshot);
   const applyEvent = useEngineStore((state) => state.applyEvent);
 
@@ -37,97 +44,58 @@ export function App() {
   }, [applyEvent]);
 
   return (
-    <main className="app-shell">
-      <header className="topbar">
-        <div>
-          <p className="eyebrow">Unified show control</p>
-          <h1>ZhowTime</h1>
+    <main className="app-frame">
+      <header className="menu-strip">
+        <div className="brand-lockup">
+          <strong>ZhowTime</strong>
+          <span>{openProject ? openProject.project.meta.title : 'Project Launcher'}</span>
         </div>
-        <div className={`connection-pill connection-${connection}`} role="status">
-          <span className="status-dot" aria-hidden="true" />
-          <span>{connection}</span>
+
+        <div className="menu-status">
+          {openProject && (
+            <span className={openProject.dirty ? 'save-dirty' : 'save-clean'}>
+              {openProject.dirty ? 'Modified' : 'Saved'}
+            </span>
+          )}
+          <span className={`engine-state engine-${connection}`}>
+            <i aria-hidden="true" />
+            Engine {connection}
+          </span>
         </div>
       </header>
 
-      <section className="hero-grid">
-        <article className="clock-card">
-          <div className="card-heading">
-            <div>
-              <p className="eyebrow">Phase 0 engine clock</p>
-              <h2>{snapshot ? formatTick(snapshot.tick) : '00:00:00.000'}</h2>
-            </div>
-            <span className="mode-badge">SIMULATION</span>
-          </div>
-
-          <div className="timeline" aria-hidden="true">
-            <div className="timeline-progress" />
-            <div className="playhead" />
-          </div>
-
-          <dl className="telemetry-grid">
-            <Telemetry label="Clock source" value={snapshot?.clockSource ?? 'Waiting for engine'} />
-            <Telemetry label="Plan revision" value={snapshot?.revision ?? '—'} />
-            <Telemetry label="Protocol" value={snapshot ? `v${snapshot.protocolVersion}` : '—'} />
-            <Telemetry
-              label="Session"
-              value={snapshot?.engineSessionId.slice(0, 18) ?? 'Not connected'}
-            />
-          </dl>
-        </article>
-
-        <aside className="status-card">
-          <div className="card-heading">
-            <div>
-              <p className="eyebrow">Connection</p>
-              <h2>Engine status</h2>
-            </div>
-          </div>
-          <p className="connection-copy">{connectionMessage}</p>
-
-          <div className="device-list">
-            {(snapshot?.devices ?? []).map((device) => (
-              <div className="device-row" key={device.id}>
-                <span className={`device-icon device-${device.kind}`} aria-hidden="true">
-                  {device.kind.slice(0, 1).toUpperCase()}
-                </span>
-                <div>
-                  <strong>{device.name}</strong>
-                  <span>{device.detail}</span>
-                </div>
-                <span className={device.online ? 'device-online' : 'device-offline'}>
-                  {device.online ? 'Ready' : 'Offline'}
-                </span>
-              </div>
-            ))}
-            {!snapshot && <p className="empty-state">Waiting for the first engine snapshot…</p>}
-          </div>
-        </aside>
+      <section className="transport-strip" aria-label="Engine transport summary">
+        <strong>{snapshot?.transportState?.toUpperCase() ?? 'ENGINE'}</strong>
+        <output>{snapshot ? snapshot.playbackMode.toUpperCase() : 'Engine starting'}</output>
+        <span className="transport-spacer" />
+        <span>{snapshot?.outputsArmed ? 'OUTPUTS ARMED' : 'OUTPUTS SAFE'}</span>
+        <span>Protocol {snapshot ? `v${snapshot.protocolVersion}` : '—'}</span>
+        <span>{snapshot?.devices.filter((device) => device.online).length ?? 0} devices ready</span>
       </section>
 
-      <section className="foundation-card">
-        <div>
-          <p className="eyebrow">Foundation milestone</p>
-          <h2>Playback is isolated from the editor.</h2>
-        </div>
-        <p>
-          The native engine owns the authoritative clock. Reloading this interface reconnects to the
-          same engine session and requests current state.
-        </p>
-      </section>
+      {openProject ? (
+        <ProjectWorkspace
+          openProject={openProject}
+          repository={repository}
+          onChange={setOpenProject}
+          onClose={() => {
+            setOpenProject(null);
+          }}
+        />
+      ) : (
+        <ProjectLauncher repository={repository} onOpen={setOpenProject} />
+      )}
+
+      <footer className="status-strip">
+        <span>ZhowTime 0.1.0 · Phase 2</span>
+        <span className="status-spacer" />
+        <span>
+          {openProject
+            ? `${openProject.project.eventGroups.reduce((total, group) => total + group.events.length, 0)} events · ${openProject.project.assets.length} assets`
+            : 'Local project data'}
+        </span>
+        <span>{snapshot ? `Engine rev ${snapshot.revision}` : 'No engine snapshot'}</span>
+      </footer>
     </main>
-  );
-}
-
-interface TelemetryProps {
-  label: string;
-  value: string;
-}
-
-function Telemetry({ label, value }: TelemetryProps) {
-  return (
-    <div>
-      <dt>{label}</dt>
-      <dd title={value}>{value}</dd>
-    </div>
   );
 }

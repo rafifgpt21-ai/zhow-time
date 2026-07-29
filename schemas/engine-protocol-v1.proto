@@ -13,6 +13,9 @@ message Envelope {
     EngineSnapshot snapshot = 13;
     Heartbeat heartbeat = 14;
     ProtocolError error = 15;
+    PlaybackCommand playback_command = 16;
+    PlaybackCommandResult playback_command_result = 17;
+    LoadShowPlan load_show_plan = 18;
   }
 }
 
@@ -43,6 +46,16 @@ message EngineSnapshot {
   string clock_source = 5;
   uint64 monotonic_ms = 6;
   repeated DeviceStatus devices = 7;
+  string playback_mode = 8;
+  string transport_state = 9;
+  bool outputs_armed = 10;
+  string active_group_id = 11;
+  string live_event_id = 12;
+  string staged_event_id = 13;
+  int64 event_elapsed_tick = 14;
+  int64 event_duration_tick = 15;
+  uint64 last_command_sequence = 16;
+  string last_command_id = 17;
 }
 
 message DeviceStatus {
@@ -58,3 +71,35 @@ message ProtocolError {
   string message = 2;
 }
 
+message LoadShowPlan {
+  string project_json = 1;
+}
+
+enum PlaybackAction {
+  PLAYBACK_ACTION_UNSPECIFIED = 0;
+  PLAYBACK_ACTION_GO = 1;
+  PLAYBACK_ACTION_PAUSE = 2;
+  PLAYBACK_ACTION_RESUME = 3;
+  PLAYBACK_ACTION_STOP = 4;
+  PLAYBACK_ACTION_PREVIOUS = 5;
+  PLAYBACK_ACTION_STAGE = 6;
+  PLAYBACK_ACTION_SET_MODE = 7;
+  PLAYBACK_ACTION_SET_ARMED = 8;
+}
+
+message PlaybackCommand {
+  string command_id = 1;
+  uint64 sequence = 2;
+  PlaybackAction action = 3;
+  string event_id = 4;
+  string mode = 5;
+  bool armed = 6;
+}
+
+message PlaybackCommandResult {
+  string command_id = 1;
+  uint64 sequence = 2;
+  bool accepted = 3;
+  bool duplicate = 4;
+  string message = 5;
+}
