@@ -1,0 +1,303 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://zhowtime.app/schemas/project-v1.schema.json",
+  "title": "ZhowTime Project v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "projectId",
+    "meta",
+    "settings",
+    "tempoMap",
+    "assets",
+    "eventGroups"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "const": 1
+    },
+    "projectId": {
+      "$ref": "#/$defs/id"
+    },
+    "meta": {
+      "$ref": "#/$defs/projectMeta"
+    },
+    "settings": {
+      "$ref": "#/$defs/projectSettings"
+    },
+    "tempoMap": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/$defs/tempoSegment"
+      }
+    },
+    "assets": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/asset"
+      }
+    },
+    "eventGroups": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/eventGroup"
+      }
+    }
+  },
+  "$defs": {
+    "id": {
+      "type": "string",
+      "format": "uuid",
+      "maxLength": 36
+    },
+    "tick": {
+      "type": "string",
+      "pattern": "^-?[0-9]+$",
+      "maxLength": 20
+    },
+    "projectMeta": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "title",
+        "createdAt",
+        "modifiedAt",
+        "appVersion",
+        "frameRate",
+        "sampleRate",
+        "canvas"
+      ],
+      "properties": {
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 4000
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "modifiedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "appVersion": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "frameRate": {
+          "$ref": "#/$defs/frameRate"
+        },
+        "sampleRate": {
+          "enum": [44100, 48000, 96000]
+        },
+        "canvas": {
+          "$ref": "#/$defs/canvas"
+        }
+      }
+    },
+    "frameRate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["numerator", "denominator", "dropFrame"],
+      "properties": {
+        "numerator": {
+          "enum": [24000, 25000, 30000, 50000, 60000]
+        },
+        "denominator": {
+          "enum": [1000, 1001]
+        },
+        "dropFrame": {
+          "type": "boolean"
+        }
+      }
+    },
+    "canvas": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["width", "height"],
+      "properties": {
+        "width": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 16384
+        },
+        "height": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 16384
+        }
+      }
+    },
+    "projectSettings": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["masterVolume", "masterOpacity", "masterDimmer"],
+      "properties": {
+        "masterVolume": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "masterOpacity": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "masterDimmer": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        }
+      }
+    },
+    "tempoSegment": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "startTick",
+        "microsecondsPerQuarter",
+        "timeSignatureNumerator",
+        "timeSignatureDenominator"
+      ],
+      "properties": {
+        "startTick": {
+          "$ref": "#/$defs/tick"
+        },
+        "microsecondsPerQuarter": {
+          "type": "integer",
+          "minimum": 10000,
+          "maximum": 60000000
+        },
+        "timeSignatureNumerator": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 32
+        },
+        "timeSignatureDenominator": {
+          "enum": [1, 2, 4, 8, 16, 32]
+        }
+      }
+    },
+    "asset": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "kind", "displayName", "byteLength"],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "kind": {
+          "enum": ["video", "audio", "image", "other"]
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 260
+        },
+        "relativePath": {
+          "type": "string",
+          "maxLength": 4096
+        },
+        "absolutePathHint": {
+          "type": "string",
+          "maxLength": 4096
+        },
+        "byteLength": {
+          "type": "string",
+          "pattern": "^[0-9]+$",
+          "maxLength": 20
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[a-fA-F0-9]{64}$"
+        }
+      }
+    },
+    "eventGroup": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "name", "color", "events"],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "color": {
+          "type": "string",
+          "pattern": "^#[0-9a-fA-F]{6}$"
+        },
+        "events": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/playbackEvent"
+          }
+        }
+      }
+    },
+    "playbackEvent": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "name", "durationTick", "nextAction", "tracks"],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "durationTick": {
+          "$ref": "#/$defs/tick"
+        },
+        "nextAction": {
+          "enum": ["autoAdvance", "waitForGo", "loopEvent", "stop"]
+        },
+        "tracks": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/track"
+          }
+        }
+      }
+    },
+    "track": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "name", "type", "enabled", "muted", "locked"],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "type": {
+          "enum": ["video", "audio", "dmx", "command"]
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "muted": {
+          "type": "boolean"
+        },
+        "locked": {
+          "type": "boolean"
+        }
+      }
+    }
+  }
+}

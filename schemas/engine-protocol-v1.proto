@@ -1,0 +1,60 @@
+syntax = "proto3";
+
+package zhow.v1;
+
+message Envelope {
+  uint32 protocol_version = 1;
+  string message_id = 2;
+
+  oneof payload {
+    Hello hello = 10;
+    Welcome welcome = 11;
+    SnapshotRequest snapshot_request = 12;
+    EngineSnapshot snapshot = 13;
+    Heartbeat heartbeat = 14;
+    ProtocolError error = 15;
+  }
+}
+
+message Hello {
+  string authentication_token = 1;
+  string client_name = 2;
+  uint32 minimum_protocol_version = 3;
+  uint32 maximum_protocol_version = 4;
+}
+
+message Welcome {
+  string engine_session_id = 1;
+  string engine_version = 2;
+  uint32 negotiated_protocol_version = 3;
+}
+
+message SnapshotRequest {}
+
+message Heartbeat {
+  uint64 client_monotonic_ms = 1;
+}
+
+message EngineSnapshot {
+  string engine_session_id = 1;
+  string engine_version = 2;
+  uint64 revision = 3;
+  int64 tick = 4;
+  string clock_source = 5;
+  uint64 monotonic_ms = 6;
+  repeated DeviceStatus devices = 7;
+}
+
+message DeviceStatus {
+  string id = 1;
+  string kind = 2;
+  string name = 3;
+  bool online = 4;
+  string detail = 5;
+}
+
+message ProtocolError {
+  string code = 1;
+  string message = 2;
+}
+

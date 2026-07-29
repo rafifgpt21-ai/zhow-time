@@ -1,0 +1,1483 @@
+# ZhowTime Design Specification
+
+> Unified show control, synchronized media playback, and lighting automation
+
+| Field | Value |
+| --- | --- |
+| Status | Draft for implementation |
+| Document version | 1.0 |
+| Product target | Professional live performance and event playback |
+| Initial platform | Windows 10/11 x64 |
+| Application shell | Tauri v2, React, TypeScript |
+| Real-time engine | Rust, separate native process |
+| Project format | Versioned `.zhow` manifest with external assets |
+| Portable package | `.zhowpkg` archive |
+
+## 1. Purpose
+
+ZhowTime is a desktop show-control system that synchronizes video, multichannel audio, DMX lighting, and external control messages. It is intended for live environments where the operator must be able to prepare detailed cues and execute them safely under time pressure.
+
+The product combines two working models:
+
+1. **Playback Workspace** — a horizontal chain of large, low-risk event controls for live operation.
+2. **Timeline Workspace** — a multi-track editor for frame-, sample-, and cue-accurate authoring.
+
+This document is the canonical product and technical design. It refines the original blueprint where necessary, defines safety and performance requirements, and provides implementation boundaries that can be tested.
+
+## 2. Product Principles
+
+1. **The stage output is more important than the editor.** Playback must not depend on React rendering, WebView responsiveness, autosave, waveform generation, or other non-real-time tasks.
+2. **Every live action is explicit and observable.** The operator must always be able to distinguish what is playing, what is selected for inspection, and what will happen next.
+3. **Editing must not mutate the active show plan in place.** Changes are validated, compiled, and atomically applied at a defined safe boundary.
+4. **Time is represented with integers.** Floating-point seconds are not used as the canonical timeline representation.
+5. **Failures degrade safely and visibly.** Device loss, decode failure, IPC loss, and UI failure each have a documented policy.
+6. **The system is local-first.** A show can be opened, validated, edited, and performed without internet access.
+7. **Project files remain portable and recoverable.** Saves are atomic, schema migrations are explicit, and packages include checksums.
+8. **Defaults favor live safety.** Potentially destructive operations are guarded, while normal `GO`, pause, and navigation remain fast.
+
+## 3. Goals and Non-Goals
+
+### 3.1 Goals
+
+- Run synchronized video, audio, DMX, OSC, MIDI, and allowlisted UDP cues.
+- Support a cue-chain workflow optimized for a single live operator.
+- Provide granular timeline editing with snapping, keyframes, markers, loops, and tempo-aware quantization.
+- Route up to 64 logical audio channels to physical outputs.
+- Stream DMX through OpenDMX, Enttec DMX USB Pro, Art-Net 4, and sACN.
+- Recover from frontend/WebView reload without interrupting an already-running native show engine.
+- Preflight an entire show before arming live output.
+- Package a project and all referenced assets for transfer to a backup computer.
+- Make every stage-affecting state transition auditable in a timestamped session log.
+
+### 3.2 Version 1 non-goals
+
+- Cloud collaboration or mandatory user accounts.
+- Mobile authoring.
+- A general-purpose scripting runtime in command cues.
+- Full video compositing parity with professional NLE applications.
+- Audio recording, nonlinear audio restoration, or plugin hosting.
+- Distributed render nodes or genlock across multiple computers.
+- Safety-critical control of pyrotechnics, motion systems, lasers, or life-safety equipment.
+- Guaranteed hard real-time behavior. Desktop operating systems are not hard real-time systems.
+
+External command cues can request actions from other systems, but ZhowTime must clearly state that it is not a certified safety controller. Dangerous devices require their own interlocks and operator authorization.
+
+## 4. Users and Core Workflows
+
+### 4.1 Primary personas
+
+- **Show programmer:** imports media, defines fixtures and patches, creates events, edits timelines, and validates the show.
+- **Playback operator:** opens a prepared project, performs preflight, arms outputs, and executes the event chain.
+- **Technical director:** reviews device status, routing, logs, redundancy readiness, and failure policies.
+
+One person may hold all three roles.
+
+### 4.2 Critical workflow
+
+1. Launch ZhowTime.
+2. Create, open, or import a project.
+3. Resolve assets and migrate the project if required.
+4. Run preflight.
+5. Confirm audio, video, and DMX targets.
+6. Enter Live Mode and arm stage outputs.
+7. Trigger events with `GO`.
+8. Inspect or stage a future event without affecting the current event.
+9. Exit Live Mode, save, and export the session log if needed.
+
+### 4.3 Operator modes
+
+| Mode | Purpose | Stage-affecting behavior |
+| --- | --- | --- |
+| Edit | Author and organize the project | Outputs disarmed by default |
+| Rehearsal | Test cues with warnings relaxed | Explicit output patch and arm state |
+| Live | Perform the show | Guarded editing; output policy locked |
+| Offline Preview | Preview without real devices | Virtual audio/video/DMX sinks |
+
+The active mode must always be visible in the window chrome and encoded by both text and color.
+
+## 5. Experience Design
+
+### 5.1 Project Launcher
+
+The launcher appears before the main workspace and provides:
+
+- New Project.
+- Open `.zhow`.
+- Import `.zhowpkg`.
+- Recent projects with pinning, search, last-opened time, and path.
+- Recovery of autosaved projects.
+- Clear reporting for missing files, incompatible schemas, and failed migrations.
+
+The New Project wizard requests:
+
+- Project name and location.
+- Display frame rate: 24, 25, 29.97 drop/non-drop, 30, 50, 59.94 drop/non-drop, or 60.
+- Audio sample rate: 44.1, 48, or 96 kHz.
+- Initial canvas resolution and refresh target.
+- Initial DMX universe count.
+- Default output protocols.
+- Default tempo and time signature.
+
+No hardware device is permanently identified only by its display name. Stable device identifiers are stored where the operating system or driver provides them, with a user-editable fallback match rule.
+
+### 5.2 Playback Workspace
+
+The Playback Workspace is divided into three persistent zones.
+
+#### Zone 1: navigation and global controls
+
+- Event group tabs.
+- Search and jump-to-event.
+- Mode indicator: Edit, Rehearsal, Live, or Offline Preview.
+- Engine health and connection indicator.
+- Audio device, video outputs, and DMX interface summary.
+- Master audio level, video opacity, and DMX grand master.
+- Tempo display and tap tempo.
+- `STOP ALL` and `BLACKOUT` as separate actions.
+
+`STOP ALL` stops playback and applies the configured end behavior. `BLACKOUT` immediately forces the DMX dimmer mask and video opacity to zero without destroying the current playhead state. Audio behavior for blackout is configurable and defaults to unchanged.
+
+#### Zone 2: horizontal event chain
+
+Each event block contains:
+
+- Sequence number.
+- Event name and optional short label.
+- Duration.
+- Ready, loading, playing, paused, completed, skipped, or fault state.
+- Progress fill.
+- Next-action icon and label.
+- Warnings, missing assets, or unavailable output badges.
+- Optional operator notes.
+
+Event block hit targets are intentionally separated:
+
+- **GO area:** triggers the event.
+- **Body area:** selects the event for inspection without changing playback.
+- **Edit command:** opens the Timeline Workspace.
+
+During Live Mode, double-click is not used as the only way to perform a stage-affecting action. Keyboard `Space` maps to `GO` only when focus is not inside a text input and a configurable global shortcut policy permits it.
+
+#### Zone 3: live monitor and staging inspector
+
+The two tabs are independent:
+
+- **NOW PLAYING** is read-only in Live Mode and follows the engine.
+- **INSPECT / STAGING** follows operator selection and never steals the live playhead.
+
+The inspector shows:
+
+- Current time, duration, and remaining time.
+- Loop region and pending loop-exit state.
+- Markers and cue points.
+- Active track and output status.
+- Next action.
+- Runtime warnings.
+
+#### Visual state requirements
+
+State must not rely on color alone. Every status combines text, iconography, and color. The current event, inspected event, next event, and last completed event must remain visually distinct.
+
+### 5.3 Timeline Workspace
+
+The Timeline Workspace contains:
+
+- Time ruler with timecode, bars/beats, or seconds display.
+- Track list with stable ordering.
+- Video, audio, DMX automation, and command tracks.
+- Playhead, selection range, loop range, and markers.
+- Snapping controls.
+- Zoom from full-event overview to sample/keyframe detail where practical.
+- Properties panel for event, track, clip, keyframe, fixture, and command editing.
+- Undo/redo scoped to the draft document.
+
+Editing operations include:
+
+- Move, trim, split, duplicate, delete, mute, solo, lock, and group.
+- Ripple behavior as an explicit toggle, off by default.
+- Keyframe interpolation: step, linear, and cubic Bezier.
+- Audio gain, pan, fades, routing, and optional EQ.
+- Video transform, crop, opacity, blend mode, four-corner mapping, and output assignment.
+- DMX values by fixture attribute rather than only raw channel.
+- OSC, MIDI, and allowlisted UDP commands.
+
+The editor may preview a draft, but `SAVE & APPLY` means:
+
+1. Validate the draft.
+2. Compile it into an immutable runtime plan.
+3. Report any error without changing live playback.
+4. Apply it immediately only if stopped, or at a safe boundary if running.
+
+### 5.4 Keyboard and control surface behavior
+
+Default shortcuts:
+
+| Shortcut | Action |
+| --- | --- |
+| `Space` | GO when permitted |
+| `Esc` | Cancel selection/drag; never doubles as Stop All |
+| `L` | Toggle event loop |
+| `Shift+L` | Set loop region to selection |
+| `Ctrl+S` | Atomic save |
+| `Ctrl+Z` / `Ctrl+Shift+Z` | Undo/redo draft edits |
+| `F2` | Rename selected event |
+| `Ctrl+F` | Search events |
+
+Shortcuts are remappable. MIDI and OSC inputs can be mapped to commands through a learn screen. Live mappings require conflict detection and an input activity monitor.
+
+## 6. System Architecture
+
+### 6.1 Process model
+
+ZhowTime uses three logical layers and two operating-system processes.
+
+```mermaid
+flowchart TB
+    UI["React + TypeScript UI<br/>Playback and Timeline Workspaces"]
+    SHELL["Tauri Core<br/>permissions, files, lifecycle, IPC adapter"]
+    ENGINE["zhow-engine process<br/>scheduler and live state owner"]
+    AUDIO["Audio engine<br/>decode, mix, route"]
+    VIDEO["Video engine<br/>decode, composite, stage outputs"]
+    DMX["DMX engine<br/>merge and transmit"]
+    CONTROL["Control engine<br/>OSC, MIDI, allowlisted UDP"]
+    STORE["Project files, cache, logs"]
+
+    UI <-->|"Tauri commands + ordered channels"| SHELL
+    SHELL <-->|"authenticated local named pipe"| ENGINE
+    SHELL --> STORE
+    ENGINE --> AUDIO
+    ENGINE --> VIDEO
+    ENGINE --> DMX
+    ENGINE --> CONTROL
+    ENGINE --> STORE
+```
+
+#### Tauri application process
+
+The Tauri process owns:
+
+- Application windows and WebViews.
+- Capability enforcement.
+- Project file dialogs and non-real-time file operations.
+- Conversion between frontend messages and the engine protocol.
+- Engine discovery, launch, reconnect, and deliberate shutdown.
+
+#### Native engine process
+
+`zhow-engine` owns:
+
+- The authoritative transport state.
+- The compiled show plan.
+- The master clock and scheduler.
+- Audio streams and audio rendering.
+- Stage video windows and GPU resources.
+- DMX streams.
+- OSC, MIDI, and UDP endpoints.
+- Runtime logs and health metrics.
+
+The separate process is required for meaningful UI crash isolation. A normal WebView reload reconnects to the current engine session and requests a full state snapshot before processing deltas.
+
+The engine has an explicit orphan policy:
+
+- In Edit and Rehearsal Mode, loss of the controller heartbeat stops outputs after the configured grace period.
+- In Live Mode, the default is to continue the current event and next-action policy while accepting input from already-authorized hardware controls.
+- On deliberate application exit, the user chooses Stop Outputs or Leave Engine Running if Live Mode is active.
+- A stale orphan engine exposes a local recovery handshake and cannot silently start a second engine for the same project/session.
+
+#### Why direct UI shared memory is not the default
+
+The WebView does not receive Rust pointers. UI telemetry uses ordered, rate-limited snapshots and deltas. Large preview data uses binary responses or GPU/native presentation paths. Shared memory may be introduced between native processes only after profiling demonstrates a need and its synchronization contract is defined.
+
+### 6.2 Dependency rule
+
+Dependencies point inward:
+
+```text
+UI -> application protocol -> engine application services -> domain model
+                                                |
+                                                +-> device adapters
+                                                +-> persistence adapters
+```
+
+The domain and scheduler crates do not depend on Tauri, React, filesystem dialogs, or concrete device drivers.
+
+### 6.3 Proposed repository layout
+
+```text
+zhow-time/
+├── design.md
+├── README.md
+├── package.json
+├── pnpm-lock.yaml
+├── vite.config.ts
+├── src/                            # React frontend
+│   ├── app/
+│   ├── components/
+│   │   ├── launcher/
+│   │   ├── playback/
+│   │   ├── timeline/
+│   │   └── inspector/
+│   ├── features/
+│   ├── store/
+│   ├── protocol/                   # Generated DTO types
+│   ├── render/                     # Timeline canvas renderer
+│   └── test/
+├── src-tauri/                      # Tauri shell only
+│   ├── Cargo.toml
+│   ├── capabilities/
+│   ├── src/
+│   │   ├── commands/
+│   │   ├── engine_bridge/
+│   │   ├── project_io/
+│   │   └── lib.rs
+│   └── tauri.conf.json
+├── crates/
+│   ├── zhow-domain/                # Project entities and validation
+│   ├── zhow-timebase/              # Rational FPS, ticks, tempo map
+│   ├── zhow-protocol/              # Versioned engine messages
+│   ├── zhow-project/               # Schema, migrations, packages
+│   ├── zhow-scheduler/             # Show-plan compiler and scheduler
+│   ├── zhow-audio/
+│   ├── zhow-video/
+│   ├── zhow-dmx/
+│   ├── zhow-control/
+│   ├── zhow-fixtures/
+│   ├── zhow-observability/
+│   └── zhow-test-support/
+├── apps/
+│   └── zhow-engine/                # Separate native engine executable
+├── schemas/
+│   ├── project-v1.schema.json
+│   ├── engine-protocol-v1.proto
+│   └── fixtures/
+├── docs/
+│   ├── adr/
+│   ├── operator-guide/
+│   └── test-plans/
+└── fixtures/                       # Test fixture profiles, not user data
+```
+
+Use a Cargo workspace for all Rust packages. Commit lockfiles for deterministic application builds.
+
+### 6.4 Technology choices
+
+| Concern | Choice | Notes |
+| --- | --- | --- |
+| UI | React 19 + strict TypeScript | Components remain presentation-oriented; engine state is external |
+| Build | Vite + pnpm | Lock the package manager through `packageManager` |
+| Styling | Tailwind CSS plus a small token layer | Live-state colors and dimensions come from semantic tokens |
+| Accessible primitives | Headless, audited component primitives | Do not hand-roll focus traps, menus, or dialogs |
+| UI state | Zustand-style small stores | Separate engine mirror, project draft, and ephemeral UI |
+| Draft updates | Command pattern with immutable patches | Enables bounded undo/redo and precise dirty tracking |
+| Timeline | Virtualized retained scene rendered through WebGPU | Provide a Canvas 2D compatibility renderer for unsupported environments |
+| Project validation | JSON Schema plus Rust domain validation | Browser validation is advisory; Rust validation is authoritative |
+| Engine protocol | Length-prefixed Protocol Buffers | Generated Rust types and explicit compatibility rules |
+| Async control plane | Tokio | Never place audio callback work on the async executor |
+| Serialization | Serde for projects and settings | Project JSON remains human-inspectable |
+| Frontend tests | Vitest + Testing Library | Test behavior and accessibility, not implementation details |
+| Desktop E2E | Tauri-supported WebDriver tooling | Pair with direct engine integration tests |
+
+WebGPU is used for the dense timeline and native `wgpu` stage composition, but the two renderers do not share a device or assume cross-process texture pointers. The timeline renderer receives a compact visible-scene description; React renders surrounding controls rather than thousands of clip DOM nodes.
+
+The frontend must run with TypeScript `strict`, exhaustive discriminated-union checks, lint rules for floating promises, and no unchecked `any` at IPC boundaries.
+
+## 7. Time Model and Synchronization
+
+### 7.1 Canonical timeline time
+
+The canonical project rate is:
+
+```text
+PROJECT_TICKS_PER_SECOND = 70,560,000
+```
+
+This rate represents exact boundaries for 44.1, 48, and 96 kHz samples and for 24, 25, 29.97, 30, 50, 59.94, and 60 fps frames. Timeline locations and durations are signed 64-bit integer ticks.
+
+Rules:
+
+- Durations are non-negative.
+- Event-local time begins at tick zero.
+- End ranges are exclusive: `[start, end)`.
+- Conversion uses checked integer arithmetic with defined rounding.
+- Display timecode is a view, never the source of truth.
+- Frame rate is stored as a rational numerator and denominator plus drop-frame display mode.
+- Tempo is represented by a tempo map, not a single global BPM value.
+
+```ts
+interface FrameRate {
+  numerator: 24000 | 25000 | 30000 | 50000 | 60000;
+  denominator: 1000 | 1001;
+  dropFrame: boolean;
+}
+
+type TimelineTick = string; // serialized i64 decimal; avoids JS precision loss
+
+interface TimeRange {
+  startTick: TimelineTick;
+  durationTick: TimelineTick;
+}
+```
+
+Rust uses a newtype around `i64`. TypeScript receives ticks as decimal strings and converts them to `bigint` at the boundary.
+
+### 7.2 Runtime master clock
+
+When audio is active, the selected audio output stream is the master clock. The engine maps audio sample position to project ticks and schedules video, DMX, and command events from that monotonic position.
+
+When no audio stream is active, the engine uses the operating system monotonic high-resolution clock. Wall-clock time is used only for logs.
+
+The scheduler must never use the UI clock, animation frames, or network time as its transport source.
+
+### 7.3 Synchronization policy
+
+- **Audio:** never corrected by dropping or repeating output samples during ordinary playback. Decode and resample ahead of the callback.
+- **Video:** present the newest frame whose presentation timestamp is due. Drop late frames rather than blocking audio.
+- **DMX:** sample the automation state at the scheduled DMX frame time. Coalesce intermediate UI edits.
+- **Commands:** enqueue ahead of their due time, emit once using stable cue IDs, and record actual dispatch time.
+
+Optional external MIDI clock, MTC, LTC, or network timecode synchronization is post-v1. The time model must allow these adapters later.
+
+### 7.4 Tempo map and quantization
+
+A tempo segment contains start tick, microseconds per quarter note, time-signature numerator, and denominator. Bar and beat boundaries are derived with integer/rational arithmetic.
+
+When loop exit is requested:
+
+- `Immediate`: exit at the next traversal of loop out without repeating.
+- `1Beat`: arm exit for the next beat boundary that produces a valid forward path out of the loop.
+- `1Bar`: arm exit for the next bar boundary that produces a valid forward path out of the loop.
+
+If the loop out point is not on the chosen grid, the UI previews the actual exit boundary. Tempo changes inside a loop are supported only after deterministic tests exist; the initial implementation may reject such loops during validation.
+
+## 8. Runtime State and Scheduling
+
+### 8.1 Transport state machine
+
+```mermaid
+stateDiagram-v2
+    [*] --> Disconnected
+    Disconnected --> Loading: engine connected
+    Loading --> Ready: plan compiled and preflight passed
+    Loading --> Faulted: load or preflight failure
+    Ready --> Playing: GO
+    Playing --> Paused: pause
+    Paused --> Playing: resume
+    Playing --> Transitioning: event end
+    Transitioning --> Playing: auto-advance
+    Transitioning --> Waiting: wait for GO
+    Transitioning --> Playing: loop
+    Waiting --> Playing: GO
+    Playing --> Stopping: stop
+    Paused --> Stopping: stop
+    Waiting --> Stopping: stop
+    Stopping --> Ready: outputs settled
+    Faulted --> Loading: retry
+```
+
+All commands include:
+
+- Protocol version.
+- Command ID for idempotency.
+- Session ID.
+- Expected engine revision when relevant.
+- Monotonic client sequence number.
+- Payload.
+
+The engine acknowledges accepted commands with the resulting revision. Duplicate command IDs return the original result and are not executed twice.
+
+### 8.2 Show-plan compilation
+
+The editable project is compiled into an immutable `ShowPlan` before playback:
+
+1. Validate schema and domain invariants.
+2. Resolve assets and fixture profiles.
+3. Convert timeline objects to canonical ticks.
+4. Flatten track state and automation curves into runtime evaluators.
+5. Resolve audio routing.
+6. Resolve DMX patch addresses and conflicts.
+7. Validate command destinations against the allowlist.
+8. Build event transition graph.
+9. Estimate decode, memory, and device requirements.
+10. Produce a content hash and diagnostics.
+
+The active engine holds an atomic reference to one plan revision. A new revision is swapped only:
+
+- while stopped;
+- at an event boundary;
+- or at another explicitly supported safe point.
+
+In-place mutation of data read by real-time callbacks is prohibited.
+
+### 8.3 Real-time thread rules
+
+Audio callbacks must not:
+
+- Allocate or free heap memory.
+- Lock a contended mutex.
+- Perform file, network, or device discovery I/O.
+- Log synchronously.
+- Decode compressed media.
+- Call into JavaScript or Tauri.
+
+Use bounded, preallocated single-producer/single-consumer queues for audio blocks and control messages. Queue overflow and underflow are counted and surfaced.
+
+DMX and video workers are latency-sensitive but not audio-callback hard paths. They may use bounded locks where measured and justified.
+
+### 8.4 Event transitions
+
+Supported next actions:
+
+- `AutoAdvance`
+- `WaitForGO`
+- `LoopEvent`
+- `Stop`
+- `JumpToEvent`
+
+Jump targets are stable event IDs. Validation detects missing targets and optionally warns about unreachable events or unbounded cycles.
+
+Transitions can define:
+
+- Audio crossfade.
+- Video dissolve/cut.
+- DMX tracking or release behavior.
+- Pre-roll duration.
+
+## 9. Media and I/O Engines
+
+### 9.1 Audio engine
+
+Responsibilities:
+
+- Device discovery and stable-device selection.
+- Decode compressed and PCM assets into an ahead-of-time buffer/cache.
+- Sample-rate conversion outside the callback.
+- Mix track gain, pan, fades, and optional EQ.
+- Route logical buses through a matrix to physical outputs.
+- Meter levels using lock-free snapshots.
+- Detect underflow, device removal, and format changes.
+
+Backends:
+
+- Windows: ASIO when available; WASAPI exclusive/shared as fallback.
+- macOS phase: CoreAudio.
+- Linux phase: JACK/ALSA subject to a separate support decision.
+
+The first production milestone supports 64 logical source channels and the number of physical outputs exposed by the selected device, capped by validated resource limits.
+
+Audio assets are normalized internally to planar `f32`. Media is decoded before it reaches the audio callback. Large assets use bounded read-ahead rather than full-file memory loading.
+
+Device loss policy:
+
+1. Emit a high-priority fault.
+2. Stop advancing transport by default because audio is the master clock.
+3. Preserve the event and playhead.
+4. Attempt reconnect without blocking other workers.
+5. Resume only by operator action unless a project explicitly enables automatic recovery.
+
+### 9.2 Video engine
+
+Responsibilities:
+
+- Decode using FFmpeg-compatible demux/decode integration.
+- Prefer supported hardware decode but retain a software fallback.
+- Upload frames to GPU textures.
+- Composite layers, opacity, transforms, blends, crop, and corner mapping.
+- Present to one or more borderless stage-output windows.
+- Provide a reduced-rate UI preview.
+
+Stage output windows belong to `zhow-engine`, not the WebView. This lets output continue during a frontend reload.
+
+Each output defines:
+
+- Stable display match rule.
+- Resolution and refresh target.
+- Fullscreen/windowed mode.
+- Canvas mapping.
+- Color-space expectation.
+- Missing-display behavior.
+
+Missing-display behavior defaults to disabling that output and raising a blocking preflight error in Live Mode. The engine must never silently reroute stage video to the operator display.
+
+Video decode is pre-rolled. A cue is Ready only when required first frames and audio buffers are available.
+
+### 9.3 DMX engine
+
+Supported adapters:
+
+- OpenDMX/FTDI at 250,000 baud, 8N2.
+- Enttec DMX USB Pro packet protocol.
+- Art-Net 4 unicast or broadcast.
+- sACN/E1.31 multicast or unicast.
+
+DMX architecture:
+
+```text
+fixture automation
+    -> fixture attribute conversion
+    -> per-track merge
+    -> universe merge
+    -> grand master / blackout mask
+    -> protocol adapter
+    -> hardware or network
+```
+
+Initial merge modes:
+
+- HTP for intensity attributes.
+- LTP for non-intensity attributes.
+- Explicit override layer for blackout and grand master.
+
+Default refresh is configurable up to protocol/device limits, targeting approximately 44 Hz for full DMX universes. Each universe has a sequence counter and health telemetry.
+
+Device loss policy is configurable per interface:
+
+- Hold last look.
+- Fade to blackout over a defined duration.
+- Send zeros when possible.
+
+Because OpenDMX depends on host timing, its jitter and CPU behavior must be benchmarked separately. Enttec Pro or network DMX is recommended for production use.
+
+Hot-plug recovery:
+
+1. Detect disconnect.
+2. Mark affected universes degraded.
+3. Continue evaluating their state in memory.
+4. Poll for the configured serial/device identity on a non-real-time thread.
+5. Reinitialize and transmit a full current frame.
+6. Report recovery with timestamps.
+
+### 9.4 Fixture library
+
+Fixture definitions use a versioned internal schema importable from Open Fixture Library data where licensing and attribution requirements are met.
+
+Definitions include:
+
+- Manufacturer, model, and mode.
+- Channel geometry and fine channels.
+- Attribute type.
+- Physical ranges and units.
+- Default, highlight, and blackout values.
+- Intensity classification for HTP/LTP.
+
+Projects embed a normalized snapshot of every used fixture definition. This prevents a library update from changing an existing show.
+
+Patching rejects overlapping addresses unless the user explicitly chooses a supported merge case.
+
+### 9.5 Control engine
+
+Supported output cue types:
+
+- OSC message.
+- MIDI note, CC, program change, and MMC subset.
+- UDP datagram to an allowlisted host and port.
+
+Supported input:
+
+- OSC command mapping.
+- MIDI command mapping.
+- Keyboard shortcuts.
+
+There is no shell-command or arbitrary-code cue in v1. Network destinations are declared in project settings and confirmed during preflight. Incoming control binds to loopback by default; LAN binding requires explicit configuration.
+
+Every command cue has an idempotency policy:
+
+- `OncePerTraversal`
+- `EveryPass`
+- `OnEnterOnly`
+
+Seek and loop behavior is therefore deterministic.
+
+## 10. Project and Package Format
+
+### 10.1 `.zhow` project
+
+A `.zhow` file is UTF-8 JSON containing a versioned manifest. Media remains external and is referenced through asset records rather than raw paths embedded throughout clips.
+
+Required top-level fields:
+
+```ts
+interface ZhowProjectV1 {
+  schemaVersion: 1;
+  projectId: string;
+  meta: ProjectMeta;
+  settings: ProjectSettings;
+  tempoMap: TempoSegment[];
+  assets: Asset[];
+  fixtureDefinitions: FixtureDefinitionSnapshot[];
+  fixturePatch: PatchedFixture[];
+  outputs: OutputConfiguration;
+  eventGroups: EventGroup[];
+}
+```
+
+Identifiers are UUIDv7 strings generated once and never derived from list position.
+
+#### Project metadata
+
+```ts
+interface ProjectMeta {
+  title: string;
+  description?: string;
+  createdAt: string;       // RFC 3339 UTC
+  modifiedAt: string;      // RFC 3339 UTC
+  appVersion: string;
+  frameRate: FrameRate;
+  sampleRate: 44100 | 48000 | 96000;
+  canvas: {
+    width: number;
+    height: number;
+    pixelAspectNumerator: number;
+    pixelAspectDenominator: number;
+  };
+}
+```
+
+#### Assets
+
+```ts
+interface Asset {
+  id: string;
+  kind: "video" | "audio" | "image" | "other";
+  displayName: string;
+  relativePath?: string;
+  absolutePathHint?: string;
+  byteLength: string;
+  modifiedAtHint?: string;
+  sha256?: string;
+  mediaInfo?: {
+    durationTick?: TimelineTick;
+    streams?: MediaStreamInfo[];
+  };
+}
+```
+
+Resolution order:
+
+1. Path relative to project directory.
+2. Registered project asset roots.
+3. Exact checksum match in indexed folders.
+4. Filename and size heuristic, requiring confirmation.
+5. Manual relink.
+
+Relinking updates asset records, not every clip.
+
+#### Events and tracks
+
+```ts
+type NextAction =
+  | { type: "autoAdvance" }
+  | { type: "waitForGo" }
+  | { type: "loopEvent" }
+  | { type: "stop" }
+  | { type: "jumpToEvent"; eventId: string };
+
+interface PlaybackEvent {
+  id: string;
+  name: string;
+  shortLabel?: string;
+  notes?: string;
+  durationTick: TimelineTick;
+  nextAction: NextAction;
+  loop?: {
+    enabledByDefault: boolean;
+    range: TimeRange;
+    exitQuantization: "immediate" | "beat" | "bar";
+  };
+  markers: Marker[];
+  tracks: Track[];
+}
+
+type Track =
+  | VideoTrack
+  | AudioTrack
+  | DmxTrack
+  | CommandTrack;
+```
+
+Each track includes `id`, `name`, `enabled`, `muted`, `locked`, and type-specific data. Solo is an editor/runtime audition state and is not persisted as an authoritative show setting unless explicitly committed.
+
+DMX automation targets a fixture attribute. Raw universe/channel automation is supported as an advanced escape hatch and produces stronger conflict warnings.
+
+Clip and cue timing is expressed through `TimeRange`:
+
+```ts
+interface BaseTrack {
+  id: string;
+  name: string;
+  enabled: boolean;
+  muted: boolean;
+  locked: boolean;
+}
+
+interface VideoTrack extends BaseTrack {
+  type: "video";
+  outputId: string;
+  blendMode: "normal" | "add" | "multiply" | "screen";
+  clips: VideoClip[];
+  opacity: AutomationCurve;
+}
+
+interface VideoClip {
+  id: string;
+  assetId: string;
+  timeline: TimeRange;
+  sourceInTick: TimelineTick;
+  playbackRateNumerator: number;
+  playbackRateDenominator: number;
+  transform: {
+    positionX: number;
+    positionY: number;
+    scaleX: number;
+    scaleY: number;
+    rotationDegrees: number;
+    cornerPin?: [
+      { x: number; y: number },
+      { x: number; y: number },
+      { x: number; y: number },
+      { x: number; y: number }
+    ];
+  };
+}
+
+interface AudioTrack extends BaseTrack {
+  type: "audio";
+  clips: AudioClip[];
+  gainDb: AutomationCurve;
+  pan: AutomationCurve;
+  routes: Array<{
+    sourceChannel: number;
+    outputBusId: string;
+    gainDb: number;
+  }>;
+}
+
+interface AudioClip {
+  id: string;
+  assetId: string;
+  timeline: TimeRange;
+  sourceInTick: TimelineTick;
+  gainDb: number;
+  fadeInTick: TimelineTick;
+  fadeOutTick: TimelineTick;
+}
+
+interface DmxTrack extends BaseTrack {
+  type: "dmx";
+  lanes: Array<{
+    id: string;
+    fixtureId: string;
+    attribute: string;
+    curve: AutomationCurve;
+  }>;
+}
+
+interface CommandTrack extends BaseTrack {
+  type: "command";
+  cues: Array<{
+    id: string;
+    atTick: TimelineTick;
+    dispatch: "oncePerTraversal" | "everyPass" | "onEnterOnly";
+    command:
+      | { type: "osc"; destinationId: string; address: string; arguments: OscArgument[] }
+      | { type: "midi"; destinationId: string; message: MidiMessage }
+      | { type: "udp"; destinationId: string; payloadBase64: string };
+  }>;
+}
+
+interface AutomationCurve {
+  defaultValue: number;
+  keyframes: Array<{
+    id: string;
+    atTick: TimelineTick;
+    value: number;
+    interpolation: "step" | "linear" | "bezier";
+    inTangent?: { deltaTick: TimelineTick; deltaValue: number };
+    outTangent?: { deltaTick: TimelineTick; deltaValue: number };
+  }>;
+}
+```
+
+Production schemas place finite ranges and maximum lengths on every numeric, string, list, and binary field. The interfaces above communicate the domain shape; generated schema types are the implementation contract.
+
+#### Schema rules
+
+- Unknown fields are preserved during compatible read/write when possible.
+- Unknown discriminated union variants are a load error, not silently ignored.
+- JSON Schema validates shape; Rust domain validation enforces cross-reference and timing rules.
+- TypeScript types are generated from the same schema/protocol source used by Rust tests.
+- A golden corpus covers every supported schema version.
+
+#### Domain invariants
+
+- All referenced IDs exist and are unique within the project.
+- Every event duration is positive and every clip/cue falls inside its event unless the type explicitly supports pre-roll.
+- Loop start is earlier than loop end and both are inside the event.
+- Audio source and destination channels exist.
+- Stage outputs and command destinations are declared.
+- DMX universes are in the supported range; slots are 1–512; values are 0–255 or normalized within a declared physical range.
+- Keyframes are sorted by `(atTick, id)` to make equal-time behavior deterministic.
+- Automation values are finite; `NaN` and infinity are rejected.
+- Asset paths and display names have bounded lengths.
+- Tempo segments are sorted, non-overlapping, and begin at or before tick zero.
+- Jump transitions resolve to an event and do not cross a prohibited group boundary.
+- Persisted master values use normalized ranges; adapter-specific conversion happens at output.
+
+### 10.2 Saving and recovery
+
+Save sequence:
+
+1. Serialize and validate in memory.
+2. Write to a sibling temporary file.
+3. Flush file contents.
+4. Replace the destination atomically where the platform supports it.
+5. Preserve the previous successful version as a bounded backup.
+6. Update recent-project metadata only after success.
+
+Autosave uses a separate recovery file and never overwrites the last user save. Autosave is debounced during editing and disabled on the audio callback or other time-sensitive threads.
+
+On startup, recovery is offered when an autosave is newer than the project. The user can inspect timestamps and choose Recover, Open Saved, or Keep Both.
+
+### 10.3 `.zhowpkg` portable package
+
+`.zhowpkg` is a ZIP64-compatible archive with:
+
+```text
+manifest.zhow
+package-manifest.json
+assets/<asset-id>/<sanitized-name>
+fixtures/<fixture-id>.json
+checksums.sha256
+```
+
+Package creation:
+
+- Uses content checksums to deduplicate identical assets.
+- Rejects missing required assets unless the user explicitly creates an incomplete diagnostic package.
+- Writes to a temporary archive and verifies it before publishing.
+- Records original relative paths only as metadata.
+
+Package import:
+
+- Rejects absolute paths and `..` traversal.
+- Enforces configurable expanded-size and file-count limits.
+- Verifies all checksums.
+- Extracts into a new directory rather than overwriting an existing project.
+- Rewrites asset references to portable relative paths.
+
+### 10.4 Migrations
+
+Each schema change provides:
+
+- Forward migration from the immediately previous version.
+- Golden before/after fixtures.
+- An explanation of lossy changes.
+- A backup before migration.
+- A minimum application version.
+
+Opening a newer unsupported schema is read-only where safe; ZhowTime must not rewrite it.
+
+## 11. Engine Protocol
+
+### 11.1 Transport
+
+The Tauri shell communicates with the engine over a local named pipe on Windows. The endpoint uses:
+
+- A random per-launch authentication token passed through a protected bootstrap mechanism.
+- User-only access control.
+- Length-prefixed frames.
+- Protocol Buffer payloads generated from the checked-in `.proto` contract.
+- A protocol magic value and version.
+- Bounded message sizes.
+- Request/response commands and server-pushed state deltas.
+
+The protocol is transport-neutral so Unix domain sockets can be added later.
+
+Field numbers are never reused. Additive optional fields are backward compatible; removing fields, changing meaning, or changing numeric representation requires a protocol-major change. Shell and engine negotiate a supported version range during `Hello`. An incompatible pair refuses stage control and reports both versions.
+
+### 11.2 Message classes
+
+- `Hello` / `Welcome`
+- `LoadProject`
+- `CompilePlan`
+- `Preflight`
+- `ArmOutputs`
+- `DisarmOutputs`
+- `Go`
+- `Pause`
+- `Resume`
+- `Stop`
+- `Blackout`
+- `SetMaster`
+- `SetLoop`
+- `SeekPreview`
+- `ApplyPlanRevision`
+- `Snapshot`
+- `StateDelta`
+- `Health`
+- `Diagnostic`
+- `CommandResult`
+
+Telemetry is rate-limited:
+
+- Transport position: up to 30 updates/s to the UI.
+- Meters: up to 30 updates/s with aggregation.
+- Device health: on change plus a low-rate heartbeat.
+- DMX channel inspection: opt-in for selected universes only.
+
+The frontend requests a full snapshot after reconnect and applies only deltas whose base revision matches.
+
+## 12. State Ownership
+
+| State | Authority | Persistence |
+| --- | --- | --- |
+| Project draft | Frontend editor store | Autosave/project file |
+| Saved project | Project repository | `.zhow` |
+| Compiled show plan | Engine | Rebuilt from project |
+| Live transport | Engine | Session log only |
+| Device health | Engine adapters | Not persisted |
+| Window layout | Tauri/UI | User settings |
+| Recent projects | Tauri shell | User settings |
+| Preview selection | Frontend | Optional user settings |
+| Fixture library | Fixture repository | App data |
+
+React state is divided into:
+
+- Server/engine state mirrored from snapshots.
+- Editable project document.
+- Ephemeral UI state.
+
+These stores must not share mutable objects. Engine state is read-only in the UI.
+
+## 13. Live Safety and Failure Policy
+
+### 13.1 Arming and preflight
+
+Live output cannot be armed until preflight has checked:
+
+- Project and schema validity.
+- Required asset presence and checksums when available.
+- Media decodability.
+- Audio device, sample rate, channel count, and routing.
+- Stage display identity and resolution.
+- DMX interfaces, universes, and patch conflicts.
+- Network route/interface selection.
+- Fixture definition availability.
+- Command destination allowlist.
+- Estimated pre-roll and resource availability.
+- No blocking diagnostics.
+
+Diagnostics have severity:
+
+- `Info`
+- `Warning`
+- `Blocking`
+- `RuntimeFault`
+
+Warnings can be acknowledged for the session. Blocking diagnostics cannot be bypassed in Live Mode without a deliberately configured expert override, which is logged.
+
+### 13.2 Output controls
+
+- `GO` is edge-triggered and idempotent.
+- `STOP` affects transport.
+- `STOP ALL` stops transport and settles outputs according to the project policy.
+- `BLACKOUT` is a reversible output mask.
+- `DISARM` closes or neutralizes live device outputs.
+- `PANIC` is not used as an ambiguous label.
+
+DMX blackout operates at the final merge stage so underlying cue values continue to evaluate and can be restored predictably.
+
+### 13.3 Failure matrix
+
+| Failure | Default behavior | Operator feedback |
+| --- | --- | --- |
+| WebView reload | Engine continues; UI reconnects | Persistent reconnect banner and recovered state |
+| Tauri shell crash | Live engine follows orphan policy | Engine log; recovery on relaunch |
+| Engine crash | Outputs stop according to device behavior | Full-screen critical fault |
+| Audio underflow | Output silence for missing block; count fault | High-priority warning; threshold can stop transport |
+| Audio device loss | Pause transport and attempt reconnect | Critical device dialog |
+| Late video frame | Drop frame, keep audio clock | Dropped-frame counter |
+| Video display loss | Disable affected output | Critical output warning |
+| DMX USB loss | Evaluate state, reconnect, send current frame | Degraded universe badge |
+| DMX network loss | Continue sending; monitor local adapter | Network health warning |
+| Asset read failure | Stop affected event by policy | Asset and event identified |
+| Disk full during save | Keep prior file intact | Save failure with recovery location |
+| IPC sequence gap | Request full snapshot | Brief resync indicator |
+
+### 13.4 Session log
+
+The engine writes structured newline-delimited JSON with:
+
+- UTC and monotonic timestamps.
+- Session, project, plan, event, cue, and command IDs.
+- Operator commands and their source.
+- State transitions.
+- Device connect/disconnect.
+- Underflows, frame drops, DMX jitter, queue saturation, and decode faults.
+- Preflight results and acknowledged warnings.
+- Application and schema versions.
+
+Logs never contain media contents or secrets. Rotation is size- and age-bounded. A human-readable export is available.
+
+### 13.5 Backup and redundancy boundary
+
+Version 1 supports operational redundancy through validated packages and a separately tested backup computer. It does not claim seamless hot failover.
+
+The recommended workflow is:
+
+1. Export a checksum-verified `.zhowpkg`.
+2. Import and preflight it on the backup machine.
+3. Match audio, display, DMX, MIDI, and network profiles through named hardware profiles.
+4. Keep the backup outputs physically isolated or switched by external production hardware until takeover.
+5. Run a documented takeover rehearsal.
+
+A future redundant mode may replicate transport state and accept a shared external timecode, but it requires split-brain prevention and independent safety analysis. Simple network state mirroring is not sufficient for a production failover guarantee.
+
+## 14. Security
+
+### 14.1 Threat model
+
+Primary risks:
+
+- A malicious project/package reading or overwriting arbitrary files.
+- Archive traversal or decompression bombs.
+- Untrusted frontend content invoking privileged Tauri commands.
+- Network cues targeting undeclared systems.
+- A different local process controlling the engine.
+- Dependency or media-parser vulnerabilities.
+
+### 14.2 Controls
+
+- Tauri capabilities follow least privilege per window.
+- No remote web content is loaded in privileged application WebViews.
+- Content Security Policy disallows arbitrary scripts and remote code.
+- Project paths are canonicalized and access is limited to user-selected roots.
+- Package extraction is path-safe and resource-limited.
+- Engine IPC is authenticated and restricted to the current user.
+- Protocol messages have strict schemas and size bounds.
+- OSC/UDP input binds to loopback by default.
+- Outbound destinations are allowlisted.
+- No arbitrary shell execution or embedded scripting.
+- Media and network parsing occurs outside real-time callbacks.
+- Dependencies are locked, audited, and updated through reviewed changes.
+
+## 15. Performance and Capacity Targets
+
+Targets are measured on a documented reference machine, not treated as universal guarantees.
+
+### 15.1 Reference workload
+
+- 3840×2160, 60 fps stage output.
+- Two simultaneous H.264/H.265 decode streams where supported.
+- 32 active audio source channels routed to 16 physical outputs at 48 kHz.
+- 16 DMX universes at configured full refresh.
+- 2,000 DMX automation keyframes in the active event.
+- Timeline with 100 tracks and 10,000 visible/editable objects.
+
+### 15.2 Budgets
+
+| Metric | Target |
+| --- | --- |
+| Audio callback utilization | p99 below 25% of callback deadline |
+| Audio underflows | 0 during a two-hour reference soak |
+| GO-to-audio scheduling | Within one audio buffer after ready state |
+| DMX output cadence | p99 jitter below 2 ms on supported buffered/network adapters |
+| UI playback rendering | 60 fps p95 on reference workload |
+| UI input response | p95 below 100 ms |
+| Engine telemetry to UI | p95 below 100 ms without affecting output |
+| Project open, 10k objects | Below 3 s warm-cache target |
+| WebView reconnect snapshot | Below 2 s target |
+| Memory | Bounded by configured media cache; no unbounded growth in soak |
+
+OpenDMX timing is reported separately and may not meet the buffered-adapter jitter target.
+
+### 15.3 Backpressure
+
+Every queue is bounded and has an overflow policy:
+
+- Audio render queue: underflow produces silence and a fault counter; stale blocks are never replayed.
+- UI telemetry: newest state replaces stale intermediate state.
+- Logs: critical events have reserved capacity; debug events may be sampled.
+- DMX updates: intermediate states coalesce to the newest due universe frame.
+- Commands: never silently drop; reject with an explicit busy result.
+
+## 16. Observability
+
+The Diagnostics panel shows:
+
+- Engine process uptime and protocol version.
+- Active plan revision and content hash.
+- Audio callback load, buffer size, sample position, and underflows.
+- Video decode/present latency and dropped frames by output.
+- DMX send rate, jitter, last success, and reconnect count by interface.
+- Queue depths and saturation counts.
+- CPU, memory, and optional GPU utilization.
+- Clock source and measured drift.
+- Recent warnings and faults.
+
+Metrics use low-overhead atomics or bounded event queues. Diagnostic collection can be increased for troubleshooting but must be visibly marked and disabled by default in Live Mode.
+
+## 17. Accessibility and Localization
+
+- All controls are keyboard reachable.
+- Focus order follows visual order.
+- Buttons have accessible names and states.
+- Status is not communicated by color alone.
+- Live controls meet minimum target-size and contrast guidelines.
+- Reduced-motion mode disables nonessential animation.
+- Time and numeric entry accept keyboard precision.
+- User-facing text is centralized for later localization.
+- Project data remains Unicode.
+
+The initial UI language may be English, but layouts must tolerate text expansion.
+
+## 18. Testing Strategy
+
+### 18.1 Test layers
+
+#### Unit tests
+
+- Tick/frame/sample conversions, including 29.97 and 59.94 drop-frame display.
+- Tempo maps and quantized loop exits.
+- Automation interpolation.
+- State transitions and idempotent commands.
+- DMX merge rules and fixture conversion.
+- Audio matrix routing.
+- Path normalization and package limits.
+
+#### Property-based tests
+
+- Time conversions never move outside documented rounding bounds.
+- Serialization round-trips preserve supported project data.
+- Random seek/loop sequences never dispatch `OncePerTraversal` commands twice.
+- DMX values remain in valid channel ranges.
+- Migration output validates against the target schema.
+
+#### Golden tests
+
+- Project schema versions.
+- Migrations.
+- Fixture profiles.
+- Compiled plan snapshots.
+- Protocol compatibility.
+- Known audio mix outputs.
+- Rendered representative video frames within tolerance.
+
+#### Integration tests
+
+- Tauri shell to engine handshake and reconnect.
+- Load, compile, preflight, arm, GO, loop, transition, stop.
+- Simulated audio, video, DMX, MIDI, OSC, and UDP devices.
+- Device hot unplug/replug.
+- Asset relinking.
+- Atomic save failure injection.
+- Package import security.
+
+#### End-to-end tests
+
+- Launcher and recovery.
+- Playback Workspace selection versus GO behavior.
+- Timeline editing and safe apply.
+- Live Mode guards.
+- Keyboard focus and shortcuts.
+- WebView reload while playback continues.
+
+#### Hardware-in-the-loop tests
+
+Maintain a small certified device matrix:
+
+- At least two ASIO interfaces with different channel counts.
+- WASAPI devices.
+- OpenDMX and Enttec Pro devices.
+- At least two Art-Net/sACN nodes.
+- Multi-monitor/GPU combinations.
+- MIDI controllers.
+
+Record exact firmware and driver versions.
+
+#### Soak and fault tests
+
+- Two-, eight-, and twenty-four-hour playback runs.
+- Repeated event transitions and loop exits.
+- CPU/GPU/disk stress.
+- Network packet delay/loss/reordering.
+- Device hot-plug storms.
+- UI reload and shell restart.
+- Disk-full and read-error injection.
+- Corrupt media and packages.
+
+### 18.2 Deterministic simulation
+
+All device adapters implement traits with simulated versions. The scheduler accepts a controllable test clock. Tests can therefore advance time without sleeping and assert exact emitted audio block indices, video frame IDs, DMX frames, and commands.
+
+### 18.3 Release gates
+
+A release candidate cannot ship until:
+
+- All schema and protocol compatibility tests pass.
+- No known data-loss defect is open.
+- Reference workload meets audio and DMX gates.
+- The two-hour soak has zero audio underflows.
+- Package import security tests pass.
+- Supported hardware matrix smoke tests pass.
+- Upgrade and rollback are tested.
+- Operator-critical paths receive a manual rehearsal pass.
+
+## 19. Build, Distribution, and Updates
+
+- Windows builds use the MSVC toolchain.
+- The Tauri shell and engine executable are code-signed.
+- Installers include required notices and licenses.
+- FFmpeg distribution and codec/patent licensing are reviewed before public release.
+- ASIO SDK integration and redistribution requirements are reviewed.
+- Production builds disable frontend devtools unless explicitly enabled.
+- Crash dumps are opt-in and redact project paths where practical.
+- Updates are never installed automatically during Live Mode.
+- Update download, verification, and installation are separate steps.
+- The previous application version remains recoverable when the installer technology permits.
+
+Projects are never automatically downgraded. Application rollback must continue opening the pre-migration backup.
+
+## 20. Implementation Roadmap
+
+Each phase ends in a demonstrable vertical slice and automated tests.
+
+### Phase 0 — foundations
+
+- Create pnpm, Vite, React, Tauri v2, and Cargo workspace.
+- Implement timebase crate and tests.
+- Define v1 project schema and engine protocol.
+- Build a separate `zhow-engine` with authenticated named-pipe handshake.
+- Add structured logging, fake clock, and simulated devices.
+- Establish CI for formatting, linting, tests, and Windows builds.
+
+**Exit:** UI connects/reconnects to a persistent engine and displays a deterministic simulated clock.
+
+### Phase 1 — project data and launcher
+
+- Implement launcher and recent projects.
+- Implement schema validation, domain validation, and atomic save.
+- Add autosave/recovery.
+- Add asset index, relinking, and package import/export.
+- Add schema golden corpus.
+
+**Exit:** a project can be safely created, saved, reopened, packaged, imported, and recovered after simulated save failure.
+
+### Phase 2 — playback workspace with simulated outputs
+
+- Implement groups, horizontal event chain, live/staging distinction, and inspector.
+- Implement engine state machine and next actions.
+- Add transport shortcuts and command idempotency.
+- Add preflight diagnostics and mode/arm model.
+
+**Exit:** a complete simulated show can be performed without timeline editing.
+
+### Phase 3 — audio-first real-time engine
+
+- Add media probing and audio decode/read-ahead.
+- Add CPAL backends, matrix routing, metering, and device recovery.
+- Make audio the master clock.
+- Add underflow telemetry and soak tests.
+
+**Exit:** multichannel audio performs the reference two-hour test with zero underflows.
+
+### Phase 4 — DMX and fixtures
+
+- Add fixture snapshot schema and patch editor.
+- Add automation evaluation and HTP/LTP merge.
+- Add Enttec Pro and Art-Net first.
+- Add sACN and OpenDMX after adapter tests.
+- Add hot-plug recovery and virtual universe monitor.
+
+**Exit:** 16 simulated and supported hardware universes follow the audio clock and meet adapter-specific timing gates.
+
+### Phase 5 — timeline editor and loop logic
+
+- Implement virtualized/canvas timeline rendering.
+- Add track/clip editing, snapping, markers, and undo/redo.
+- Add tempo map and quantized loop exit.
+- Add DMX automation curves and command cues.
+- Add plan compilation and atomic safe apply.
+
+**Exit:** an event can be authored, validated, applied, and executed with deterministic loop behavior.
+
+### Phase 6 — video engine
+
+- Add decode, pre-roll, software fallback, GPU upload, and composition.
+- Add native stage windows.
+- Add video track controls and four-corner mapping.
+- Add output identity checks and reduced-rate UI preview.
+- Add AV sync and dropped-frame tests.
+
+**Exit:** reference 4K workload maintains audio integrity and reports video degradation correctly.
+
+### Phase 7 — hardening and production readiness
+
+- Complete device matrix.
+- Add Live Mode failure policies and expert override logging.
+- Run security review and package fuzzing.
+- Complete accessibility audit and operator guide.
+- Validate signing, installer, update, and rollback.
+- Run full rehearsal and 24-hour soak.
+
+**Exit:** all release gates pass.
+
+## 21. Key Architecture Decisions
+
+| ID | Decision | Reason |
+| --- | --- | --- |
+| ADR-001 | Windows-first | ASIO and target production hardware require focused validation |
+| ADR-002 | Separate native engine process | Real playback isolation from WebView and UI lifecycle |
+| ADR-003 | Audio device as master clock | Prevents UI/video timing from destabilizing audio |
+| ADR-004 | 70,560,000 integer ticks/s | Exact supported sample and frame boundaries |
+| ADR-005 | Immutable compiled show plan | Predictable real-time reads and atomic updates |
+| ADR-006 | Versioned JSON project plus package archive | Inspectability, migration, and portability |
+| ADR-007 | Tauri IPC for UI, named pipe for engine | Clear privilege and process boundaries |
+| ADR-008 | No scripting in v1 | Reduces security and live-safety risk |
+| ADR-009 | Native engine-owned stage windows | Video survives frontend reload |
+| ADR-010 | Fixture-attribute DMX model | Portable editing and correct merge semantics |
+
+Each decision should receive a short record in `docs/adr/` when implementation begins, including rejected alternatives and consequences.
+
+## 22. Open Questions
+
+These must be resolved before the named phase begins:
+
+1. Which FFmpeg integration and distribution model satisfies licensing and hardware-decode requirements?
+2. Is ASIO shipped in the default build or a separately licensed build feature?
+3. Which GPU abstraction and windowing combination best supports engine-owned stage windows on Windows?
+4. Is waveform generation stored in a cache database or deterministic sidecar files?
+5. Which Open Fixture Library fields and attribution must be embedded in packages?
+6. What is the exact Live Mode orphan timeout and default completion behavior?
+7. Which physical devices form the officially supported v1 matrix?
+8. Does v1 require simultaneous audio devices? The recommended answer is no because independent hardware clocks require drift compensation.
+9. Are 29.97/59.94 drop-frame rates required in the first public milestone or only supported by the timebase?
+10. Should project packages optionally use encryption? The default recommendation is checksum/signature support first, not bespoke encryption.
+
+## 23. Definition of Done for Version 1
+
+Version 1 is done when an operator can:
+
+1. Create or import a project.
+2. Relink, validate, and package its assets.
+3. Patch supported audio, video, and DMX outputs.
+4. Author events and automation in the timeline.
+5. Pass preflight and enter Live Mode.
+6. Execute a full show using the horizontal event chain.
+7. Loop and exit on immediate, beat, or bar boundaries.
+8. Recover the UI after a WebView reload without interrupting engine playback.
+9. Detect and clearly handle supported device loss.
+10. Save and recover without corrupting the previous project.
+11. Export a complete session diagnostic log.
+12. Meet the release gates on the documented hardware matrix.
+
+## 24. Technical References
+
+- [Tauri v2 process model](https://v2.tauri.app/concept/process-model/)
+- [Tauri v2 inter-process communication](https://v2.tauri.app/concept/inter-process-communication/)
+- [Tauri v2 calling Rust from the frontend](https://v2.tauri.app/develop/calling-rust/)
+- [Tauri v2 calling the frontend from Rust](https://v2.tauri.app/develop/calling-frontend/)
+- [CPAL Rust audio I/O documentation](https://docs.rs/cpal/latest/cpal/)
+- [Art-Net 4 specification](https://art-net.org.uk/art-net-specification/)
+- [ANSI E1.31 (sACN) specification](https://tsp.esta.org/tsp/documents/docs/ANSI_E1-31-2018.pdf)
+
+These references support implementation research. Exact dependency versions belong in lockfiles and architecture decision records, not in this design document.

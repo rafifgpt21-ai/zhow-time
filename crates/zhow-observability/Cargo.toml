@@ -1,0 +1,8 @@
+[package]
+name = "zhow-observability"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+tracing-subscriber.workspace = true

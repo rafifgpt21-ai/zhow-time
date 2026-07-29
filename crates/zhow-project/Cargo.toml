@@ -1,0 +1,13 @@
+[package]
+name = "zhow-project"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+serde_json.workspace = true
+thiserror.workspace = true
+zhow-domain = { path = "../zhow-domain" }
+
+[dev-dependencies]
+uuid.workspace = true
