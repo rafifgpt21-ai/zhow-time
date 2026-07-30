@@ -9,11 +9,10 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager};
 use uuid::Uuid;
 use zhow_domain::{
-    CURRENT_SCHEMA_VERSION, Canvas, EventGroup, ProjectMeta, ProjectSettings, TempoSegment,
-    ZhowProject,
+    CURRENT_SCHEMA_VERSION, Canvas, EventGroup, ProjectMeta, ProjectSettings, ZhowProject,
 };
 use zhow_project::{AssetResolution, load, parse_and_validate, scan_assets};
-use zhow_timebase::{FrameRate, TimelineTick};
+use zhow_timebase::FrameRate;
 
 pub struct ProjectState {
     recents_path: PathBuf,
@@ -72,9 +71,6 @@ pub struct NewProjectInput {
     sample_rate: u32,
     canvas_width: u32,
     canvas_height: u32,
-    bpm: f64,
-    time_signature_numerator: u8,
-    time_signature_denominator: u8,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -111,9 +107,6 @@ pub fn create_project(
     if !matches!(sample_rate, 44_100 | 48_000 | 96_000) {
         return Err("unsupported sample rate".into());
     }
-    if !(1.0..=999.0).contains(&input.bpm) || !input.bpm.is_finite() {
-        return Err("tempo must be between 1 and 999 BPM".into());
-    }
     if input.title.trim().is_empty() {
         return Err("project title must not be empty".into());
     }
@@ -124,12 +117,6 @@ pub fn create_project(
     {
         return Err("canvas dimensions must be between 1 and 16384".into());
     }
-    if !(1..=32).contains(&input.time_signature_numerator)
-        || !matches!(input.time_signature_denominator, 1 | 2 | 4 | 8 | 16 | 32)
-    {
-        return Err("unsupported time signature".into());
-    }
-
     let timestamp = now();
     let project = ZhowProject {
         schema_version: CURRENT_SCHEMA_VERSION,
@@ -154,12 +141,6 @@ pub fn create_project(
             master_opacity: 1.0,
             master_dimmer: 1.0,
         },
-        tempo_map: vec![TempoSegment {
-            start_tick: TimelineTick::ZERO,
-            microseconds_per_quarter: (60_000_000.0 / input.bpm).round() as u32,
-            time_signature_numerator: input.time_signature_numerator,
-            time_signature_denominator: input.time_signature_denominator,
-        }],
         assets: Vec::new(),
         event_groups: Vec::<EventGroup>::new(),
     };

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  PROJECT_TICKS_PER_SECOND,
   createPhaseTwoDemoShow,
   createProject,
   parseProject,
@@ -15,9 +16,6 @@ const input: NewProjectInput = {
   sampleRate: 48000,
   canvasWidth: 3840,
   canvasHeight: 2160,
-  bpm: 96,
-  timeSignatureNumerator: 4,
-  timeSignatureDenominator: 4,
 };
 
 describe('project domain', () => {
@@ -30,7 +28,8 @@ describe('project domain', () => {
     const parsed = parseProject(serialized);
 
     expect(validateProject(parsed)).toEqual([]);
-    expect(parsed.tempoMap[0]?.startTick).toBe('0');
+    expect(parsed.schemaVersion).toBe(2);
+    expect('tempoMap' in parsed).toBe(false);
     expect(parsed.meta.title).toBe('Theater');
   });
 
@@ -60,5 +59,17 @@ describe('project domain', () => {
       path: '/eventGroups/0/events/0/tracks/1/audio/assetId',
       message: 'Audio track must reference an audio asset in this project',
     });
+  });
+
+  it('supports multiple Tempo Clips with a free-time gap in one event', () => {
+    const project = createPhaseTwoDemoShow(createProject(input));
+    const event = project.eventGroups[1]?.events[0];
+    const tempo = event?.tracks[0]?.tempo;
+
+    expect(validateProject(project)).toEqual([]);
+    expect(event?.tracks[0]?.type).toBe('tempo');
+    expect(tempo?.clips).toHaveLength(2);
+    expect(tempo?.clips[0]?.startTick).toBe('0');
+    expect(tempo?.clips[1]?.startTick).toBe((PROJECT_TICKS_PER_SECOND * 6n).toString());
   });
 });

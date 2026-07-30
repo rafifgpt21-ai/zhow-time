@@ -23,7 +23,8 @@ physical-device soak.
   and device state.
 - Audio sample position as the master transport delta while armed and playing.
 - Output-fault policy that pauses playback and preserves the event playhead.
-- Project v1 audio-track binding with gain, pan, output channel map, and optional audio asset.
+- Project v2 audio-track binding with gain, pan, output channel map, optional audio asset, and
+  optional event-local Grid Policy.
 - Engine protocol and Tauri DTOs for audio telemetry and project-path-aware media probing.
 - Dense audio monitor with up to eight live meters, format, buffer, callback load, queue, XRUN,
   stream-error, and media-probe readouts.

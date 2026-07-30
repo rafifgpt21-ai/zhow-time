@@ -129,7 +129,7 @@ impl AudioController {
             let plans = event
                 .tracks
                 .iter()
-                .filter(|track| track.enabled && !track.muted)
+                .filter(|track| track.enabled.unwrap_or(true) && !track.muted.unwrap_or(false))
                 .filter_map(|track| track.audio.as_ref())
                 .filter_map(|audio| {
                     let asset_id = audio.asset_id?;

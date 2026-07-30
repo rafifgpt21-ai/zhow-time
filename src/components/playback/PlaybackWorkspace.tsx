@@ -326,7 +326,7 @@ function EventCard({
       <span className="event-duration">{formatTick(event.durationTick)}</span>
       <div className="event-track-chips">
         {event.tracks
-          .filter((track) => track.enabled)
+          .filter((track) => track.type === 'tempo' || track.enabled)
           .map((track) => (
             <i key={track.id}>{track.type}</i>
           ))}

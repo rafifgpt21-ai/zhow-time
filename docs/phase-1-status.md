@@ -5,9 +5,14 @@ Status: implementation and automated verification complete; desktop smoke test p
 ## Delivered
 
 - Full-width, dense three-pane project launcher with compact workstation chrome.
-- New-project form with frame rate, sample rate, canvas, tempo, and time-signature settings.
+- New-project form with frame rate, sample rate, and canvas settings. Tempo is intentionally created
+  later inside an event.
 - Recent-project search, pinning, availability state, details, and list removal.
-- Shared project v1 schema plus TypeScript and Rust domain validation.
+- Shared project v2 schema plus TypeScript and Rust domain validation.
+- Event-local Tempo Track/Tempo Clip persistence, multiple tempo regions, explicit free-time gaps,
+  and per-track Grid Policies.
+- Automatic project-v1 migration that removes the project tempo map, creates deterministic
+  event-local tempo IDs, preserves absolute timing, and writes v2 on the next save.
 - Exact tick and asset byte-length serialization as decimal strings.
 - Native atomic project writes, previous-save backups, autosaves, recovery listing, recovery discard,
   and save-after-recovery.

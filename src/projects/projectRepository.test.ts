@@ -9,9 +9,6 @@ const input: NewProjectInput = {
   sampleRate: 48000,
   canvasWidth: 1920,
   canvasHeight: 1080,
-  bpm: 120,
-  timeSignatureNumerator: 4,
-  timeSignatureDenominator: 4,
 };
 
 describe('BrowserProjectRepository', () => {

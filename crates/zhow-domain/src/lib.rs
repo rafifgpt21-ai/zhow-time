@@ -7,7 +7,7 @@ use thiserror::Error;
 use uuid::Uuid;
 use zhow_timebase::{FrameRate, TimelineTick};
 
-pub const CURRENT_SCHEMA_VERSION: u32 = 1;
+pub const CURRENT_SCHEMA_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -16,7 +16,6 @@ pub struct ZhowProject {
     pub project_id: Uuid,
     pub meta: ProjectMeta,
     pub settings: ProjectSettings,
-    pub tempo_map: Vec<TempoSegment>,
     pub assets: Vec<Asset>,
     pub event_groups: Vec<EventGroup>,
 }
@@ -47,15 +46,6 @@ pub struct ProjectSettings {
     pub master_volume: f32,
     pub master_opacity: f32,
     pub master_dimmer: f32,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct TempoSegment {
-    pub start_tick: TimelineTick,
-    pub microseconds_per_quarter: u32,
-    pub time_signature_numerator: u8,
-    pub time_signature_denominator: u8,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -117,11 +107,17 @@ pub struct Track {
     pub name: String,
     #[serde(rename = "type")]
     pub kind: TrackKind,
-    pub enabled: bool,
-    pub muted: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub muted: Option<bool>,
     pub locked: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub audio: Option<AudioTrackSettings>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tempo: Option<TempoTrackSettings>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grid_policy: Option<GridPolicy>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -134,9 +130,53 @@ pub struct AudioTrackSettings {
     pub output_channels: Vec<u16>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TempoTrackSettings {
+    pub clips: Vec<TempoClip>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TempoClip {
+    pub id: Uuid,
+    pub start_tick: TimelineTick,
+    pub duration_tick: TimelineTick,
+    pub microseconds_per_quarter: u32,
+    pub time_signature_numerator: u8,
+    pub time_signature_denominator: u8,
+    pub first_bar_number: i32,
+    pub pickup_offset_tick: TimelineTick,
+    pub continue_grid_from_previous: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GridPolicy {
+    pub division: QuantizeDivision,
+    pub edit_snap: bool,
+    pub runtime_quantize: bool,
+    pub musical_lock_default: bool,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum QuantizeDivision {
+    Bar,
+    Beat,
+    Half,
+    Quarter,
+    Eighth,
+    Sixteenth,
+    ThirtySecond,
+    EighthTriplet,
+    SixteenthTriplet,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum TrackKind {
+    Tempo,
     Video,
     Audio,
     Dmx,
@@ -160,9 +200,6 @@ impl ZhowProject {
             || self.meta.app_version.chars().count() > 40
         {
             return Err(ValidationError::InvalidMetadata);
-        }
-        if self.tempo_map.is_empty() {
-            return Err(ValidationError::MissingTempoMap);
         }
         if self.meta.canvas.width == 0
             || self.meta.canvas.height == 0
@@ -192,18 +229,6 @@ impl ZhowProject {
 
         let mut ids = HashSet::new();
         ids.insert(self.project_id);
-
-        let mut previous_tempo_tick = None;
-        for segment in &self.tempo_map {
-            if previous_tempo_tick.is_some_and(|previous| segment.start_tick <= previous)
-                || !(10_000..=60_000_000).contains(&segment.microseconds_per_quarter)
-                || !(1..=32).contains(&segment.time_signature_numerator)
-                || !matches!(segment.time_signature_denominator, 1 | 2 | 4 | 8 | 16 | 32)
-            {
-                return Err(ValidationError::InvalidTempoMap);
-            }
-            previous_tempo_tick = Some(segment.start_tick);
-        }
 
         for asset in &self.assets {
             ensure_unique(&mut ids, asset.id)?;
@@ -246,10 +271,77 @@ impl ZhowProject {
                 if event.duration_tick <= TimelineTick::ZERO {
                     return Err(ValidationError::InvalidEventDuration(event.id));
                 }
+                let tempo_track_count = event
+                    .tracks
+                    .iter()
+                    .filter(|track| track.kind == TrackKind::Tempo)
+                    .count();
+                if tempo_track_count > 1
+                    || event
+                        .tracks
+                        .iter()
+                        .position(|track| track.kind == TrackKind::Tempo)
+                        .is_some_and(|index| index != 0)
+                {
+                    return Err(ValidationError::InvalidTempoTrackOrder(event.id));
+                }
                 for track in &event.tracks {
                     ensure_unique(&mut ids, track.id)?;
                     if invalid_name(&track.name) {
                         return Err(ValidationError::InvalidTrack(track.id));
+                    }
+                    if track.kind == TrackKind::Tempo {
+                        if track.audio.is_some()
+                            || track.grid_policy.is_some()
+                            || track.enabled.is_some()
+                            || track.muted.is_some()
+                        {
+                            return Err(ValidationError::InvalidTempoTrack(track.id));
+                        }
+                        let tempo = track
+                            .tempo
+                            .as_ref()
+                            .ok_or(ValidationError::InvalidTempoTrack(track.id))?;
+                        let mut previous_end = None;
+                        for clip in &tempo.clips {
+                            ensure_unique(&mut ids, clip.id)?;
+                            let end = clip
+                                .start_tick
+                                .checked_add(clip.duration_tick)
+                                .ok_or(ValidationError::InvalidTempoClip(clip.id))?;
+                            if clip.start_tick < TimelineTick::ZERO
+                                || clip.duration_tick <= TimelineTick::ZERO
+                                || end > event.duration_tick
+                                || previous_end.is_some_and(|previous| clip.start_tick < previous)
+                                || !(10_000..=60_000_000).contains(&clip.microseconds_per_quarter)
+                                || !(1..=32).contains(&clip.time_signature_numerator)
+                                || !matches!(
+                                    clip.time_signature_denominator,
+                                    1 | 2 | 4 | 8 | 16 | 32
+                                )
+                                || !(-999_999..=999_999).contains(&clip.first_bar_number)
+                                || clip.pickup_offset_tick.get().unsigned_abs()
+                                    > clip.duration_tick.get() as u64
+                                || (clip.continue_grid_from_previous
+                                    && previous_end != Some(clip.start_tick))
+                            {
+                                return Err(ValidationError::InvalidTempoClip(clip.id));
+                            }
+                            previous_end = Some(end);
+                        }
+                    } else {
+                        if track.tempo.is_some() {
+                            return Err(ValidationError::InvalidTempoTrack(track.id));
+                        }
+                        if track.enabled.is_none() || track.muted.is_none() {
+                            return Err(ValidationError::InvalidTrack(track.id));
+                        }
+                    }
+                    if track.grid_policy.as_ref().is_some_and(|policy| {
+                        policy.edit_snap || policy.runtime_quantize || policy.musical_lock_default
+                    }) && tempo_track_count == 0
+                    {
+                        return Err(ValidationError::GridPolicyWithoutTempo(track.id));
                     }
                     if let Some(audio) = &track.audio {
                         if track.kind != TrackKind::Audio
@@ -314,10 +406,6 @@ pub enum ValidationError {
     EmptyProjectTitle,
     #[error("project metadata exceeds supported limits")]
     InvalidMetadata,
-    #[error("project must contain a tempo map")]
-    MissingTempoMap,
-    #[error("tempo map is invalid or not strictly ordered")]
-    InvalidTempoMap,
     #[error("canvas dimensions must be positive")]
     InvalidCanvas,
     #[error("unsupported sample rate {0}")]
@@ -338,6 +426,14 @@ pub enum ValidationError {
     InvalidAudioTrack(Uuid),
     #[error("audio track {track_id} references missing or non-audio asset {asset_id}")]
     InvalidAudioTrackAsset { track_id: Uuid, asset_id: Uuid },
+    #[error("event {0} must contain at most one tempo track, serialized first")]
+    InvalidTempoTrackOrder(Uuid),
+    #[error("tempo track {0} has invalid structural settings")]
+    InvalidTempoTrack(Uuid),
+    #[error("tempo clip {0} has invalid timing or musical settings")]
+    InvalidTempoClip(Uuid),
+    #[error("track {0} has a grid policy but its event has no tempo track")]
+    GridPolicyWithoutTempo(Uuid),
     #[error("duplicate project object id {0}")]
     DuplicateId(Uuid),
     #[error("event {0} must have a positive duration")]

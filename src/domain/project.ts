@@ -2,9 +2,10 @@ import { type ErrorObject } from 'ajv';
 import Ajv2020 from 'ajv/dist/2020.js';
 import addFormats from 'ajv-formats';
 
-import projectSchema from '../../schemas/project-v1.schema.json';
+import projectV1Schema from '../../schemas/project-v1.schema.json';
+import projectSchema from '../../schemas/project-v2.schema.json';
 
-export const PROJECT_SCHEMA_VERSION = 1 as const;
+export const PROJECT_SCHEMA_VERSION = 2 as const;
 export const PROJECT_TICKS_PER_SECOND = 70_560_000n;
 
 export interface FrameRate {
@@ -33,13 +34,6 @@ export interface ProjectSettings {
   masterDimmer: number;
 }
 
-export interface TempoSegment {
-  startTick: string;
-  microsecondsPerQuarter: number;
-  timeSignatureNumerator: number;
-  timeSignatureDenominator: 1 | 2 | 4 | 8 | 16 | 32;
-}
-
 export interface ProjectAsset {
   id: string;
   kind: 'video' | 'audio' | 'image' | 'other';
@@ -53,9 +47,9 @@ export interface ProjectAsset {
 export interface ProjectTrack {
   id: string;
   name: string;
-  type: 'video' | 'audio' | 'dmx' | 'command';
-  enabled: boolean;
-  muted: boolean;
+  type: 'tempo' | 'video' | 'audio' | 'dmx' | 'command';
+  enabled?: boolean;
+  muted?: boolean;
   locked: boolean;
   audio?: {
     assetId?: string;
@@ -63,6 +57,38 @@ export interface ProjectTrack {
     pan: number;
     outputChannels: number[];
   };
+  tempo?: {
+    clips: TempoClip[];
+  };
+  gridPolicy?: GridPolicy;
+}
+
+export interface TempoClip {
+  id: string;
+  startTick: string;
+  durationTick: string;
+  microsecondsPerQuarter: number;
+  timeSignatureNumerator: number;
+  timeSignatureDenominator: 1 | 2 | 4 | 8 | 16 | 32;
+  firstBarNumber: number;
+  pickupOffsetTick: string;
+  continueGridFromPrevious: boolean;
+}
+
+export interface GridPolicy {
+  division:
+    | 'bar'
+    | 'beat'
+    | 'half'
+    | 'quarter'
+    | 'eighth'
+    | 'sixteenth'
+    | 'thirtySecond'
+    | 'eighthTriplet'
+    | 'sixteenthTriplet';
+  editSnap: boolean;
+  runtimeQuantize: boolean;
+  musicalLockDefault: boolean;
 }
 
 export interface PlaybackEvent {
@@ -85,10 +111,21 @@ export interface ZhowProject {
   projectId: string;
   meta: ProjectMeta;
   settings: ProjectSettings;
-  tempoMap: TempoSegment[];
   assets: ProjectAsset[];
   eventGroups: EventGroup[];
 }
+
+interface LegacyTempoSegment {
+  startTick: string;
+  microsecondsPerQuarter: number;
+  timeSignatureNumerator: number;
+  timeSignatureDenominator: 1 | 2 | 4 | 8 | 16 | 32;
+}
+
+type LegacyProjectV1 = Omit<ZhowProject, 'schemaVersion'> & {
+  schemaVersion: 1;
+  tempoMap: LegacyTempoSegment[];
+};
 
 export interface NewProjectInput {
   title: string;
@@ -97,9 +134,6 @@ export interface NewProjectInput {
   sampleRate: 44100 | 48000 | 96000;
   canvasWidth: number;
   canvasHeight: number;
-  bpm: number;
-  timeSignatureNumerator: number;
-  timeSignatureDenominator: 1 | 2 | 4 | 8 | 16 | 32;
 }
 
 export interface ValidationIssue {
@@ -112,15 +146,15 @@ const ajv = new Ajv2020({
   strict: true,
 });
 addFormats(ajv);
+ajv.addSchema(projectV1Schema);
 const validateSchema = ajv.compile(projectSchema);
+const validateV1Schema = ajv.getSchema(projectV1Schema.$id);
 
 export function createProject(
   input: NewProjectInput,
   options: { id?: string; now?: Date } = {},
 ): ZhowProject {
   const now = (options.now ?? new Date()).toISOString();
-  const bpm = clamp(input.bpm, 1, 999);
-
   return {
     schemaVersion: PROJECT_SCHEMA_VERSION,
     projectId: options.id ?? crypto.randomUUID(),
@@ -142,14 +176,6 @@ export function createProject(
       masterOpacity: 1,
       masterDimmer: 1,
     },
-    tempoMap: [
-      {
-        startTick: '0',
-        microsecondsPerQuarter: Math.round(60_000_000 / bpm),
-        timeSignatureNumerator: input.timeSignatureNumerator,
-        timeSignatureDenominator: input.timeSignatureDenominator,
-      },
-    ],
     assets: [],
     eventGroups: [],
   };
@@ -168,11 +194,12 @@ export function parseProject(source: string): ZhowProject {
     ]);
   }
 
-  const issues = validateProject(value);
+  const normalized = isRecord(value) && value.schemaVersion === 1 ? migrateProjectV1(value) : value;
+  const issues = validateProject(normalized);
   if (issues.length > 0) {
     throw new ProjectValidationError(issues);
   }
-  return value as ZhowProject;
+  return normalized as ZhowProject;
 }
 
 export function validateProject(value: unknown): ValidationIssue[] {
@@ -197,18 +224,6 @@ export function validateProject(value: unknown): ValidationIssue[] {
     issues.push({ path: '/settings/masterVolume', message: 'Master volume must be finite' });
   }
 
-  let previousTempoTick: bigint | null = null;
-  project.tempoMap.forEach((segment, index) => {
-    const tick = BigInt(segment.startTick);
-    if (previousTempoTick !== null && tick <= previousTempoTick) {
-      issues.push({
-        path: `/tempoMap/${index}/startTick`,
-        message: 'Tempo segments must be strictly ordered',
-      });
-    }
-    previousTempoTick = tick;
-  });
-
   project.assets.forEach((asset, index) => {
     addUniqueId(ids, asset.id, `/assets/${index}/id`, issues);
   });
@@ -216,6 +231,7 @@ export function validateProject(value: unknown): ValidationIssue[] {
   project.eventGroups.forEach((group, groupIndex) => {
     addUniqueId(ids, group.id, `/eventGroups/${groupIndex}/id`, issues);
     group.events.forEach((event, eventIndex) => {
+      const eventPath = `/eventGroups/${groupIndex}/events/${eventIndex}`;
       addUniqueId(ids, event.id, `/eventGroups/${groupIndex}/events/${eventIndex}/id`, issues);
       if (BigInt(event.durationTick) <= 0n) {
         issues.push({
@@ -223,9 +239,79 @@ export function validateProject(value: unknown): ValidationIssue[] {
           message: 'Event duration must be positive',
         });
       }
+      const tempoTrackIndexes = event.tracks
+        .map((track, index) => (track.type === 'tempo' ? index : -1))
+        .filter((index) => index >= 0);
+      if (tempoTrackIndexes.length > 1 || tempoTrackIndexes.some((index) => index !== 0)) {
+        issues.push({
+          path: `${eventPath}/tracks`,
+          message: 'An event may have one Tempo Track and it must be first',
+        });
+      }
       event.tracks.forEach((track, trackIndex) => {
-        const trackPath = `/eventGroups/${groupIndex}/events/${eventIndex}/tracks/${trackIndex}`;
+        const trackPath = `${eventPath}/tracks/${trackIndex}`;
         addUniqueId(ids, track.id, `${trackPath}/id`, issues);
+        if (track.type === 'tempo') {
+          if (
+            !track.tempo ||
+            track.audio ||
+            track.gridPolicy ||
+            track.enabled !== undefined ||
+            track.muted !== undefined
+          ) {
+            issues.push({
+              path: trackPath,
+              message: 'Tempo Track has invalid structural settings',
+            });
+          }
+          let previousEnd: bigint | null = null;
+          track.tempo?.clips.forEach((clip, clipIndex) => {
+            const clipPath = `${trackPath}/tempo/clips/${clipIndex}`;
+            addUniqueId(ids, clip.id, `${clipPath}/id`, issues);
+            const start = BigInt(clip.startTick);
+            const duration = BigInt(clip.durationTick);
+            const end = start + duration;
+            const invalid =
+              start < 0n ||
+              duration <= 0n ||
+              end > BigInt(event.durationTick) ||
+              (previousEnd !== null && start < previousEnd) ||
+              absBigInt(BigInt(clip.pickupOffsetTick)) > duration ||
+              (clip.continueGridFromPrevious && previousEnd !== start);
+            if (invalid) {
+              issues.push({
+                path: clipPath,
+                message: 'Tempo Clip must be event-bounded, ordered, and non-overlapping',
+              });
+            }
+            previousEnd = end;
+          });
+        } else {
+          if (track.tempo) {
+            issues.push({
+              path: `${trackPath}/tempo`,
+              message: 'Tempo settings are valid only on the Tempo Track',
+            });
+          }
+          if (typeof track.enabled !== 'boolean' || typeof track.muted !== 'boolean') {
+            issues.push({
+              path: trackPath,
+              message: 'Content tracks require enabled and muted state',
+            });
+          }
+        }
+        if (
+          track.gridPolicy &&
+          (track.gridPolicy.editSnap ||
+            track.gridPolicy.runtimeQuantize ||
+            track.gridPolicy.musicalLockDefault) &&
+          tempoTrackIndexes.length === 0
+        ) {
+          issues.push({
+            path: `${trackPath}/gridPolicy`,
+            message: 'An active Grid Policy requires a Tempo Track in the same event',
+          });
+        }
         if (track.audio && track.type !== 'audio') {
           issues.push({
             path: `${trackPath}/audio`,
@@ -248,6 +334,39 @@ export function validateProject(value: unknown): ValidationIssue[] {
   return issues;
 }
 
+export function migrateProjectV1(value: unknown): ZhowProject {
+  if (!validateV1Schema || !validateV1Schema(value)) {
+    throw new ProjectValidationError((validateV1Schema?.errors ?? []).map(schemaErrorToIssue));
+  }
+  const legacy = value as LegacyProjectV1;
+  let previousTick: bigint | null = null;
+  for (const [index, segment] of legacy.tempoMap.entries()) {
+    const tick = BigInt(segment.startTick);
+    if ((index === 0 && tick > 0n) || (previousTick !== null && tick <= previousTick)) {
+      throw new ProjectValidationError([
+        {
+          path: `/tempoMap/${index}/startTick`,
+          message: 'Legacy tempo segments must be strictly ordered and begin by tick zero',
+        },
+      ]);
+    }
+    previousTick = tick;
+  }
+
+  const { tempoMap, ...project } = legacy;
+  return {
+    ...project,
+    schemaVersion: PROJECT_SCHEMA_VERSION,
+    eventGroups: project.eventGroups.map((group) => ({
+      ...group,
+      events: group.events.map((event) => ({
+        ...event,
+        tracks: [...createMigratedTempoTracks(project.projectId, event, tempoMap), ...event.tracks],
+      })),
+    })),
+  };
+}
+
 export function serializeProject(project: ZhowProject): string {
   const issues = validateProject(project);
   if (issues.length > 0) {
@@ -268,8 +387,9 @@ export function markProjectModified(project: ZhowProject, now = new Date()): Zho
 
 export function createPhaseTwoDemoShow(project: ZhowProject): ZhowProject {
   const seconds = (value: number) => (PROJECT_TICKS_PER_SECOND * BigInt(value)).toString();
-  const tracks = (label: string): ProjectTrack[] =>
-    (['video', 'audio', 'dmx', 'command'] as const).map((type) => ({
+  const tracks = (label: string, durationSeconds: number): ProjectTrack[] => {
+    const hasTempoRegions = label === 'Act One';
+    const content = (['video', 'audio', 'dmx', 'command'] as const).map((type) => ({
       id: crypto.randomUUID(),
       name: `${label} ${type}`,
       type,
@@ -283,9 +403,54 @@ export function createPhaseTwoDemoShow(project: ZhowProject): ZhowProject {
               pan: 0,
               outputChannels: [1, 2],
             },
+            ...(hasTempoRegions
+              ? {
+                  gridPolicy: {
+                    division: 'beat' as const,
+                    editSnap: true,
+                    runtimeQuantize: false,
+                    musicalLockDefault: false,
+                  },
+                }
+              : {}),
           }
         : {}),
     }));
+    if (!hasTempoRegions) return content;
+    const tempoTrack: ProjectTrack = {
+      id: crypto.randomUUID(),
+      name: `${label} tempo`,
+      type: 'tempo',
+      locked: false,
+      tempo: {
+        clips: [
+          {
+            id: crypto.randomUUID(),
+            startTick: '0',
+            durationTick: seconds(4),
+            microsecondsPerQuarter: 500_000,
+            timeSignatureNumerator: 4,
+            timeSignatureDenominator: 4,
+            firstBarNumber: 1,
+            pickupOffsetTick: '0',
+            continueGridFromPrevious: false,
+          },
+          {
+            id: crypto.randomUUID(),
+            startTick: seconds(6),
+            durationTick: seconds(durationSeconds - 6),
+            microsecondsPerQuarter: 400_000,
+            timeSignatureNumerator: 3,
+            timeSignatureDenominator: 4,
+            firstBarNumber: 1,
+            pickupOffsetTick: '0',
+            continueGridFromPrevious: false,
+          },
+        ],
+      },
+    };
+    return [tempoTrack, ...content];
+  };
   const event = (
     name: string,
     durationSeconds: number,
@@ -295,7 +460,7 @@ export function createPhaseTwoDemoShow(project: ZhowProject): ZhowProject {
     name,
     durationTick: seconds(durationSeconds),
     nextAction,
-    tracks: tracks(name),
+    tracks: tracks(name, durationSeconds),
   });
 
   return markProjectModified({
@@ -368,6 +533,67 @@ function isSupportedFrameRate(rate: FrameRate): boolean {
   return supported.has(key) && (!rate.dropFrame || dropFrameAllowed);
 }
 
-function clamp(value: number, minimum: number, maximum: number): number {
-  return Math.min(maximum, Math.max(minimum, value));
+function createMigratedTempoTracks(
+  projectId: string,
+  event: PlaybackEvent,
+  tempoMap: LegacyTempoSegment[],
+): ProjectTrack[] {
+  const eventDuration = BigInt(event.durationTick);
+  const clips = tempoMap.flatMap((segment, index): TempoClip[] => {
+    const segmentStart = BigInt(segment.startTick);
+    const nextStart =
+      index + 1 < tempoMap.length ? BigInt(tempoMap[index + 1].startTick) : eventDuration;
+    const start = segmentStart < 0n ? 0n : segmentStart;
+    const end = nextStart < eventDuration ? nextStart : eventDuration;
+    if (start >= eventDuration || end <= start) return [];
+    return [
+      {
+        id: migrationUuid(`${projectId}:${event.id}:tempo-clip:${index}`),
+        startTick: start.toString(),
+        durationTick: (end - start).toString(),
+        microsecondsPerQuarter: segment.microsecondsPerQuarter,
+        timeSignatureNumerator: segment.timeSignatureNumerator,
+        timeSignatureDenominator: segment.timeSignatureDenominator,
+        firstBarNumber: 1,
+        pickupOffsetTick: '0',
+        continueGridFromPrevious: index > 0 && start === BigInt(tempoMap[index].startTick),
+      },
+    ];
+  });
+  if (clips.length === 0) return [];
+  return [
+    {
+      id: migrationUuid(`${projectId}:${event.id}:tempo-track`),
+      name: 'Migrated Tempo',
+      type: 'tempo',
+      locked: true,
+      tempo: { clips },
+    },
+  ];
+}
+
+function migrationUuid(seed: string): string {
+  const hashes = [0x811c9dc5, 0x9e3779b9, 0x85ebca6b, 0xc2b2ae35];
+  for (let index = 0; index < seed.length; index += 1) {
+    const code = seed.charCodeAt(index);
+    for (let hashIndex = 0; hashIndex < hashes.length; hashIndex += 1) {
+      hashes[hashIndex] = Math.imul((hashes[hashIndex] ?? 0) ^ (code + hashIndex), 0x01000193);
+    }
+  }
+  const digits = hashes
+    .map((hash) => (hash >>> 0).toString(16).padStart(8, '0'))
+    .join('')
+    .split('');
+  digits[12] = '5';
+  digits[16] = (8 + (Number.parseInt(digits[16] ?? '0', 16) & 3)).toString(16);
+  const hex = digits.join('');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
+function absBigInt(value: bigint): bigint {
+  return value < 0n ? -value : value;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }

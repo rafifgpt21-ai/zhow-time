@@ -1,0 +1,250 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://zhowtime.app/schemas/project-v2.schema.json",
+  "title": "ZhowTime Project v2",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "projectId", "meta", "settings", "assets", "eventGroups"],
+  "properties": {
+    "schemaVersion": {
+      "const": 2
+    },
+    "projectId": {
+      "$ref": "https://zhowtime.app/schemas/project-v1.schema.json#/$defs/id"
+    },
+    "meta": {
+      "$ref": "https://zhowtime.app/schemas/project-v1.schema.json#/$defs/projectMeta"
+    },
+    "settings": {
+      "$ref": "https://zhowtime.app/schemas/project-v1.schema.json#/$defs/projectSettings"
+    },
+    "assets": {
+      "type": "array",
+      "items": {
+        "$ref": "https://zhowtime.app/schemas/project-v1.schema.json#/$defs/asset"
+      }
+    },
+    "eventGroups": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/eventGroup"
+      }
+    }
+  },
+  "$defs": {
+    "eventGroup": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "name", "color", "events"],
+      "properties": {
+        "id": {
+          "$ref": "https://zhowtime.app/schemas/project-v1.schema.json#/$defs/id"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "color": {
+          "type": "string",
+          "pattern": "^#[0-9a-fA-F]{6}$"
+        },
+        "events": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/playbackEvent"
+          }
+        }
+      }
+    },
+    "playbackEvent": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "name", "durationTick", "nextAction", "tracks"],
+      "properties": {
+        "id": {
+          "$ref": "https://zhowtime.app/schemas/project-v1.schema.json#/$defs/id"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "durationTick": {
+          "$ref": "https://zhowtime.app/schemas/project-v1.schema.json#/$defs/tick"
+        },
+        "nextAction": {
+          "enum": ["autoAdvance", "waitForGo", "loopEvent", "stop"]
+        },
+        "tracks": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/track"
+          }
+        }
+      }
+    },
+    "track": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "name", "type", "locked"],
+      "properties": {
+        "id": {
+          "$ref": "https://zhowtime.app/schemas/project-v1.schema.json#/$defs/id"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "type": {
+          "enum": ["tempo", "video", "audio", "dmx", "command"]
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "muted": {
+          "type": "boolean"
+        },
+        "locked": {
+          "type": "boolean"
+        },
+        "audio": {
+          "$ref": "https://zhowtime.app/schemas/project-v1.schema.json#/$defs/audioTrackSettings"
+        },
+        "tempo": {
+          "$ref": "#/$defs/tempoTrackSettings"
+        },
+        "gridPolicy": {
+          "$ref": "#/$defs/gridPolicy"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "tempo"
+              }
+            },
+            "required": ["type"]
+          },
+          "then": {
+            "required": ["tempo"],
+            "properties": {
+              "tempo": {
+                "$ref": "#/$defs/tempoTrackSettings"
+              },
+              "enabled": false,
+              "muted": false
+            }
+          },
+          "else": {
+            "required": ["enabled", "muted"],
+            "properties": {
+              "enabled": {
+                "type": "boolean"
+              },
+              "muted": {
+                "type": "boolean"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "tempoTrackSettings": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["clips"],
+      "properties": {
+        "clips": {
+          "type": "array",
+          "maxItems": 10000,
+          "items": {
+            "$ref": "#/$defs/tempoClip"
+          }
+        }
+      }
+    },
+    "tempoClip": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "startTick",
+        "durationTick",
+        "microsecondsPerQuarter",
+        "timeSignatureNumerator",
+        "timeSignatureDenominator",
+        "firstBarNumber",
+        "pickupOffsetTick",
+        "continueGridFromPrevious"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "https://zhowtime.app/schemas/project-v1.schema.json#/$defs/id"
+        },
+        "startTick": {
+          "$ref": "https://zhowtime.app/schemas/project-v1.schema.json#/$defs/tick"
+        },
+        "durationTick": {
+          "$ref": "https://zhowtime.app/schemas/project-v1.schema.json#/$defs/tick"
+        },
+        "microsecondsPerQuarter": {
+          "type": "integer",
+          "minimum": 10000,
+          "maximum": 60000000
+        },
+        "timeSignatureNumerator": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 32
+        },
+        "timeSignatureDenominator": {
+          "enum": [1, 2, 4, 8, 16, 32]
+        },
+        "firstBarNumber": {
+          "type": "integer",
+          "minimum": -999999,
+          "maximum": 999999
+        },
+        "pickupOffsetTick": {
+          "$ref": "https://zhowtime.app/schemas/project-v1.schema.json#/$defs/tick"
+        },
+        "continueGridFromPrevious": {
+          "type": "boolean"
+        }
+      }
+    },
+    "gridPolicy": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["division", "editSnap", "runtimeQuantize", "musicalLockDefault"],
+      "properties": {
+        "division": {
+          "enum": [
+            "bar",
+            "beat",
+            "half",
+            "quarter",
+            "eighth",
+            "sixteenth",
+            "thirtySecond",
+            "eighthTriplet",
+            "sixteenthTriplet"
+          ]
+        },
+        "editSnap": {
+          "type": "boolean"
+        },
+        "runtimeQuantize": {
+          "type": "boolean"
+        },
+        "musicalLockDefault": {
+          "type": "boolean"
+        }
+      }
+    }
+  }
+}

@@ -16,7 +16,8 @@ The full product and architecture specification is in [design.md](./design.md).
   fallback when audio is inactive.
 - Ordered Tauri channels for engine state.
 - Browser-only simulation for frontend development without native hardware.
-- Project v1 JSON Schema and Rust domain validation foundation.
+- Project schema v2 with optional event-local Tempo Tracks/Clips, per-track Grid Policies, and
+  automatic v1 migration.
 - Structured JSON logging foundation.
 - Unit, integration, formatting, linting, and CI configuration.
 - Dense, function-first project launcher inspired by professional editing and playback workstations.
@@ -24,7 +25,7 @@ The full product and architecture specification is in [design.md](./design.md).
 - Atomic native saves with backup files plus independent autosave/recovery data.
 - Asset status indexing and manual relinking.
 - Checksum-verified `.zhowpkg` import/export with bounded, traversal-safe extraction.
-- Shared project v1 golden corpus exercised by TypeScript and Rust tests.
+- Shared v1 migration and v2 validation golden corpus exercised by TypeScript and Rust tests.
 - Deterministic engine-owned playback state machine with auto-advance, wait-for-GO, loop, and stop.
 - Idempotent operator commands with stable IDs and monotonic sequence telemetry.
 - Compact horizontal event chain with independent live and staged selections.

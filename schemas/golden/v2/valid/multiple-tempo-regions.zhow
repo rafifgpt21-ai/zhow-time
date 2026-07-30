@@ -1,0 +1,95 @@
+{
+  "schemaVersion": 2,
+  "projectId": "0198fe5b-ecb3-7d21-8db8-7ba9039d356d",
+  "meta": {
+    "title": "Tempo Regions",
+    "description": null,
+    "createdAt": "2026-07-29T00:00:00.000Z",
+    "modifiedAt": "2026-07-29T00:00:00.000Z",
+    "appVersion": "0.1.0",
+    "frameRate": {
+      "numerator": 60000,
+      "denominator": 1000,
+      "dropFrame": false
+    },
+    "sampleRate": 48000,
+    "canvas": {
+      "width": 1920,
+      "height": 1080
+    }
+  },
+  "settings": {
+    "masterVolume": 1,
+    "masterOpacity": 1,
+    "masterDimmer": 1
+  },
+  "assets": [],
+  "eventGroups": [
+    {
+      "id": "0198fe5b-ecb3-7d21-8db8-7ba9039d3570",
+      "name": "Show",
+      "color": "#42c9bb",
+      "events": [
+        {
+          "id": "0198fe5b-ecb3-7d21-8db8-7ba9039d3571",
+          "name": "Song and dialogue",
+          "durationTick": "705600000",
+          "nextAction": "stop",
+          "tracks": [
+            {
+              "id": "0198fe5b-ecb3-7d21-8db8-7ba9039d3572",
+              "name": "Tempo",
+              "type": "tempo",
+              "locked": false,
+              "tempo": {
+                "clips": [
+                  {
+                    "id": "0198fe5b-ecb3-7d21-8db8-7ba9039d3573",
+                    "startTick": "0",
+                    "durationTick": "211680000",
+                    "microsecondsPerQuarter": 500000,
+                    "timeSignatureNumerator": 4,
+                    "timeSignatureDenominator": 4,
+                    "firstBarNumber": 1,
+                    "pickupOffsetTick": "0",
+                    "continueGridFromPrevious": false
+                  },
+                  {
+                    "id": "0198fe5b-ecb3-7d21-8db8-7ba9039d3574",
+                    "startTick": "352800000",
+                    "durationTick": "352800000",
+                    "microsecondsPerQuarter": 400000,
+                    "timeSignatureNumerator": 3,
+                    "timeSignatureDenominator": 4,
+                    "firstBarNumber": 1,
+                    "pickupOffsetTick": "0",
+                    "continueGridFromPrevious": false
+                  }
+                ]
+              }
+            },
+            {
+              "id": "0198fe5b-ecb3-7d21-8db8-7ba9039d3575",
+              "name": "Audio",
+              "type": "audio",
+              "enabled": true,
+              "muted": false,
+              "locked": false,
+              "gridPolicy": {
+                "division": "beat",
+                "editSnap": true,
+                "runtimeQuantize": false,
+                "musicalLockDefault": false
+              },
+              "audio": {
+                "gainDb": 0,
+                "pan": 0,
+                "outputChannels": [1, 2]
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

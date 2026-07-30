@@ -135,7 +135,7 @@ Every main workspace shares a compact frame:
 
 ```text
 ┌ Menu / project / undo / workspace switcher / engine and save state ──────────────┐ 28 px
-├ Transport / time / tempo / global output controls / warnings ────────────────────┤ 40 px
+├ Transport / time / active Tempo Clip / global output controls / warnings ────────┤ 40 px
 ├ Context toolbar: tools, snap, quantize, zoom, filters, view toggles ──────────────┤ 28 px
 ├──────────────────────────── resizable workspace content ──────────────────────────┤
 ├ Status: selection summary / clock / render load / devices / messages ─────────────┤ 22 px
@@ -183,7 +183,9 @@ collapsed initially because they can be configured later. Required fields are:
 - Display frame rate: 24, 25, 29.97 drop/non-drop, 30, 50, 59.94 drop/non-drop, or 60.
 - Audio sample rate: 44.1, 48, or 96 kHz.
 - Canvas resolution and refresh target.
-- Default tempo and time signature.
+
+Tempo is deliberately absent from project creation. Musical timing is authored only by adding a
+Tempo Track and one or more Tempo Clips inside an event.
 
 Optional initial DMX universes and output profiles are in an expandable `Hardware defaults` section.
 Validation is inline and does not erase entered values. `Enter` creates when the form is valid;
@@ -224,7 +226,8 @@ is used.
 - Event group tabs and overflow menu.
 - Search, event-state filter, and jump-to-event.
 - Master audio, video opacity, and DMX grand master with numeric readouts.
-- Tempo and tap tempo.
+- Selected Tempo Clip BPM, meter, grid division, and tap-tempo controls when the live or inspected
+  event contains a Tempo Track; no project-global tempo control is shown.
 - Output-arm state and compact device summary.
 - Separate `STOP ALL` and `BLACKOUT` controls with guarded placement.
 
@@ -297,9 +300,9 @@ The workspace contains:
 
 - Time ruler with timecode, bars/beats, samples, or seconds display.
 - Virtualized track list with stable ordering and fixed track headers.
-- Video, audio, DMX automation, and command tracks.
+- An optional structural Tempo Track pinned above video, audio, DMX automation, and command tracks.
 - Playhead, selection range, loop range, markers, and punch/preview range.
-- Persistent snap, grid, quantize, ripple, and zoom controls.
+- Persistent snap, grid-visibility, per-track quantize, ripple, and zoom controls.
 - Contextual inspector for event, track, clip, keyframe, fixture, and command properties.
 - Undo/redo scoped to the draft document.
 - Overview/minimap only for large timelines, hidden otherwise.
@@ -313,6 +316,26 @@ Editing operations include:
 - Video transform, crop, opacity, blend mode, four-corner mapping, and output assignment.
 - DMX values by fixture attribute rather than only raw channel.
 - OSC, MIDI, and allowlisted UDP commands.
+
+#### Tempo Track timeline behavior
+
+The Tempo Track is a normal compact timeline row with specialized semantics:
+
+- It occupies the first row and remains pinned while lower tracks scroll vertically.
+- Its clips use the same selection, handles, context menu, clipboard, keyboard nudging, and trim
+  feedback as media clips, avoiding a separate tempo-editing workflow.
+- A Tempo Clip header shows BPM and meter; narrow clips abbreviate intelligently rather than
+  increasing row height.
+- Musical grid lines are rendered only beneath each Tempo Clip's horizontal range. Free-time gaps
+  show the ordinary time-based grid with a subtle boundary marker so the mode change is obvious.
+- Grid lines use major bar, beat, and selected-division emphasis without painting opaque bands over
+  content. At low zoom, subdivisions are culled before labels to protect render performance.
+- Lower track headers show `MAG`, `Q`, and `MLOCK` indicators for edit snap, runtime quantization,
+  and the musical-lock default. Disabled or unavailable controls remain visible with an explanatory
+  tooltip instead of shifting the layout.
+- Hovering a tempo boundary highlights the lower clips/cues affected by a trim or BPM change.
+- The Problems panel links invalid musical anchors or quantized gaps directly to both the dependent
+  object and its Tempo Clip.
 
 The editor may preview a draft, but `SAVE & APPLY` means:
 
@@ -484,7 +507,7 @@ zhow-time/
 │   └── tauri.conf.json
 ├── crates/
 │   ├── zhow-domain/                # Project entities and validation
-│   ├── zhow-timebase/              # Rational FPS, ticks, tempo map
+│   ├── zhow-timebase/              # Rational FPS, ticks, event-local musical grids
 │   ├── zhow-protocol/              # Versioned engine messages
 │   ├── zhow-project/               # Schema, migrations, packages
 │   ├── zhow-scheduler/             # Show-plan compiler and scheduler
@@ -499,6 +522,7 @@ zhow-time/
 │   └── zhow-engine/                # Separate native engine executable
 ├── schemas/
 │   ├── project-v1.schema.json
+│   ├── project-v2.schema.json       # Event-local Tempo Track model
 │   ├── engine-protocol-v1.proto
 │   └── fixtures/
 ├── docs/
@@ -552,7 +576,8 @@ Rules:
 - Conversion uses checked integer arithmetic with defined rounding.
 - Display timecode is a view, never the source of truth.
 - Frame rate is stored as a rational numerator and denominator plus drop-frame display mode.
-- Tempo is represented by a tempo map, not a single global BPM value.
+- Tempo is never project-global or an event property. It exists only in Tempo Clips on the optional
+  event-local Tempo Track.
 
 ```ts
 interface FrameRate {
@@ -588,17 +613,147 @@ The scheduler must never use the UI clock, animation frames, or network time as 
 
 Optional external MIDI clock, MTC, LTC, or network timecode synchronization is post-v1. The time model must allow these adapters later.
 
-### 7.4 Tempo map and quantization
+### 7.4 Event-local Tempo Track and musical grid
 
-A tempo segment contains start tick, microseconds per quarter note, time-signature numerator, and denominator. Bar and beat boundaries are derived with integer/rational arithmetic.
+Tempo is an optional structural track, not project metadata and not a field on the event. An event
+may contain zero or one Tempo Track. When present, it is always rendered and serialized first,
+pinned above every content track, and cannot be reordered below them. It has no device route,
+mute, solo, gain, or output state.
+
+An event without a Tempo Track is valid and runs entirely in absolute time. It has no implicit
+120 BPM fallback: bar/beat ruler labels, musical snapping, quantized launch, and beat/bar loop exits
+are unavailable until a Tempo Track and applicable Tempo Clip exist.
+
+#### Tempo Clips as grid islands
+
+A Tempo Clip behaves like other timeline clips: it owns a bounded event-local range and projects its
+musical grid vertically through all tracks below it. One Tempo Track may contain many Tempo Clips,
+which is how an event expresses tempo changes and separate musical regions. The projection is
+visible even on tracks that do not use quantization, so timing relationships remain easy to
+inspect. Tempo Clips:
+
+- Must be positive-duration, inside the event, sorted, and non-overlapping.
+- Use event-local ticks for their range; the canonical timeline remains integer ticks.
+- Define tempo as integer microseconds per quarter note plus a time-signature numerator and
+  denominator. BPM is a UI representation, not the serialized authority.
+- Define their grid phase at the clip start, an optional pickup offset, and the displayed first bar
+  number.
+- Support the standard move, trim, extend, shorten, split, duplicate, delete, copy/paste, and
+  ripple-aware operations used by audio and video clips.
+- May be adjacent to express an instantaneous tempo or meter change. The boundary is owned by the
+  later clip because timeline ranges are end-exclusive.
+- May leave gaps. Every uncovered range immediately returns to the ordinary time-based grid
+  selected for the timeline ruler: timecode, frames, samples, or seconds. It has no inherited
+  musical grid and musical quantization is unavailable there.
+- Start a new grid island by default. An explicit `continueGridFromPrevious` option is allowed only
+  when the preceding clip touches it exactly and the boundary is a valid resolved musical boundary.
+  The new clip may still change BPM or meter while preserving phase and bar count.
+- Use step tempo in the initial release. Tempo ramps are deferred until their beat-integration, editing, and
+  round-trip behavior have deterministic tests.
+
+This model supports separate songs, underscoring sections, free-time dialogue, and click-driven
+segments inside one event without leaking tempo into unrelated events. Extending a Tempo Clip
+extends only its grid coverage. Shortening it exposes a free-time range; it never deletes, moves, or
+retimes content below unless that content explicitly uses Musical Lock.
+
+Tempo Clip collision behavior is explicit. Ordinary trimming stops at the neighboring Tempo Clip.
+Overwrite, ripple, or swap behavior occurs only when the corresponding editor mode is visibly
+active; the application never resolves an overlap by silently changing BPM or deleting a region.
+
+#### Grid projection and track opt-in
+
+Each content track has an independent Grid Policy. The track header provides a compact magnet
+toggle plus a division selector. Multi-selection can change the policy for several tracks at once.
+Its capabilities are independent so an operator can use only what the track needs:
+
+- `Edit Snap`: move, trim, draw, split, and keyframe operations snap to the chosen division.
+- `Runtime Quantize`: externally triggered cues or supported launches wait for the next chosen
+  boundary; ordinary pre-authored playback remains at its compiled tick.
+- `Musical Lock Default`: newly created clips/cues receive a persisted musical anchor and are
+  re-resolved when the owning Tempo Clip changes. Existing objects are not converted automatically,
+  and the setting may be overridden per clip/cue.
+
+With every capability off, grid lines remain visible but editing and runtime timing ignore them.
+Inside a free-time gap the policy is temporarily unavailable: editing uses the selected time-based
+grid, runtime triggers are immediate unless given another explicit absolute-time policy, and no new
+Musical Anchor can be created.
+
+Grid visibility and quantization are separate. Hiding the grid never disables a persisted Grid
+Policy, and enabling grid visibility never silently activates quantization.
+
+Supported initial divisions are bar, beat, half, quarter, eighth, sixteenth, thirty-second, eighth
+triplet, and sixteenth triplet. The division is relative to the Tempo Clip meter, not a hard-coded
+4/4 assumption. Swing and groove templates may be added later as explicit clip data; they must
+never be inferred from display settings.
+
+#### Absolute and musical timing
+
+Absolute timing remains the default. Existing media does not move when BPM, meter, clip range, or
+grid phase changes. This is essential for video frames, fixed-time narration, and programmed
+automation.
+
+An object using Musical Lock stores a musical coordinate anchored to a specific Tempo Clip:
+`barOffset`, `beatOffset`, and rational `subdivisionOffset`, plus its resolved tick for diagnostics.
+The compiler recomputes the tick after a tempo edit and reports every moved object before
+`SAVE & APPLY`. If the anchor is deleted or shortened past the object, the draft becomes invalid
+until the operator converts the object to absolute timing, selects another anchor, or restores the
+Tempo Clip.
+
+Changing tempo never rewrites objects merely using `EditSnap`; snapping affects authoring
+operations, while musical lock expresses durable intent.
+
+#### Runtime boundaries
 
 When loop exit is requested:
 
 - `Immediate`: exit at the next traversal of loop out without repeating.
-- `1Beat`: arm exit for the next beat boundary that produces a valid forward path out of the loop.
-- `1Bar`: arm exit for the next bar boundary that produces a valid forward path out of the loop.
+- `1Beat`: arm exit for the next valid beat boundary in the Tempo Clip covering the loop range.
+- `1Bar`: arm exit for the next valid bar boundary in the Tempo Clip covering the loop range.
 
-If the loop out point is not on the chosen grid, the UI previews the actual exit boundary. Tempo changes inside a loop are supported only after deterministic tests exist; the initial implementation may reject such loops during validation.
+A beat/bar-quantized loop must be fully covered by a continuous, deterministic grid. A loop that
+crosses a free-time gap or ambiguous grid reset is rejected. The UI previews the exact resolved exit
+tick before arming it.
+
+Tempo never flows implicitly across event boundaries. The outgoing event owns any quantized
+transition boundary; the incoming event starts at tick zero and uses only its own Tempo Track.
+Cross-event phase locking is a future explicit synchronization feature, not hidden behavior.
+
+#### Compilation and live-edit safety
+
+The show-plan compiler converts each Tempo Clip into a sorted event-local `CompiledTempoRegion`
+containing its tick range and exact rational tick-to-musical conversion. It builds a small interval
+index for region lookup; it does not materialize every subdivision across a long event. The timeline
+renderer generates only visible grid lines, and the scheduler computes the next requested boundary
+on demand with checked integer/rational arithmetic. No tempo or quantization calculation runs in
+the audio callback.
+
+Compilation produces both tick-to-musical and musical-to-tick diagnostics at every Tempo Clip edge.
+Adjacent continued regions must agree on the boundary phase even when BPM or meter changes. A
+round-trip mismatch, overflow, or non-forward runtime boundary is a blocking error.
+
+Editing the Tempo Track of the currently playing event creates a draft only. `SAVE & APPLY` may
+apply it while stopped, before that event starts, or at a compiler-proven safe boundary. It never
+changes the active event's musical clock mid-performance without an explicit operator-approved
+policy and a visible affected-object report.
+
+#### Authoring workflow
+
+- `Add Tempo Track` is available only when the event has none and inserts it at the top.
+- `Add Tempo Clip` creates a local 120 BPM, 4/4 starting suggestion only for that new clip. This is
+  an editor convenience, not a project default.
+- Multiple Tempo Clips may be added to the same Tempo Track. Adding one never changes, fills, or
+  extends another Tempo Clip automatically.
+- Tap tempo, optional audio beat analysis, and transient detection may propose BPM, phase, or
+  markers, but the operator must accept the proposal before it becomes authoritative.
+- Moving, extending, shortening, splitting, or trimming a Tempo Clip previews affected grid lines,
+  newly exposed free-time areas, and all musically locked objects before commit.
+- Shortening an event past a Tempo Clip or its dependents leaves a visible invalid draft for the
+  operator to resolve; it never silently truncates tempo or content.
+- Deleting a Tempo Track or Tempo Clip opens an impact summary when Grid Policies, quantized loops,
+  or musical anchors depend on it. The operator can cancel or convert eligible objects to absolute
+  timing.
+- The Tempo Track can collapse to a compact header to maximize vertical space; its projected grid
+  and runtime authority remain active while collapsed.
 
 ## 8. Runtime State and Scheduling
 
@@ -866,12 +1021,11 @@ A `.zhow` file is UTF-8 JSON containing a versioned manifest. Media remains exte
 Required top-level fields:
 
 ```ts
-interface ZhowProjectV1 {
-  schemaVersion: 1;
+interface ZhowProjectV2 {
+  schemaVersion: 2;
   projectId: string;
   meta: ProjectMeta;
   settings: ProjectSettings;
-  tempoMap: TempoSegment[];
   assets: Asset[];
   fixtureDefinitions: FixtureDefinitionSnapshot[];
   fixturePatch: PatchedFixture[];
@@ -958,13 +1112,17 @@ interface PlaybackEvent {
 }
 
 type Track =
+  | TempoTrack
   | VideoTrack
   | AudioTrack
   | DmxTrack
   | CommandTrack;
 ```
 
-Each track includes `id`, `name`, `enabled`, `muted`, `locked`, and type-specific data. Solo is an editor/runtime audition state and is not persisted as an authoritative show setting unless explicitly committed.
+Every content track includes `id`, `name`, `enabled`, `muted`, `locked`, an optional Grid Policy,
+and type-specific data. The structural Tempo Track has a narrower contract because it cannot be
+routed, muted, or soloed. Solo is an editor/runtime audition state and is not persisted as an
+authoritative show setting unless explicitly committed.
 
 DMX automation targets a fixture attribute. Raw universe/channel automation is supported as an advanced escape hatch and produces stronger conflict warnings.
 
@@ -977,6 +1135,53 @@ interface BaseTrack {
   enabled: boolean;
   muted: boolean;
   locked: boolean;
+  gridPolicy?: GridPolicy;
+}
+
+type QuantizeDivision =
+  | "bar"
+  | "beat"
+  | "half"
+  | "quarter"
+  | "eighth"
+  | "sixteenth"
+  | "thirtySecond"
+  | "eighthTriplet"
+  | "sixteenthTriplet";
+
+interface GridPolicy {
+  division: QuantizeDivision;
+  editSnap: boolean;
+  runtimeQuantize: boolean;
+  musicalLockDefault: boolean;
+}
+
+interface MusicalAnchor {
+  tempoClipId: string;
+  barOffset: number;
+  beatOffset: number;
+  subdivisionNumerator: number;
+  subdivisionDenominator: number;
+  resolvedTick: TimelineTick; // diagnostic/cache; recomputed authoritatively
+}
+
+interface TempoTrack {
+  id: string;
+  name: string;
+  type: "tempo";
+  locked: boolean;
+  clips: TempoClip[];
+}
+
+interface TempoClip {
+  id: string;
+  timeline: TimeRange;
+  microsecondsPerQuarter: number;
+  timeSignatureNumerator: number;
+  timeSignatureDenominator: 1 | 2 | 4 | 8 | 16 | 32;
+  firstBarNumber: number;
+  pickupOffsetTick: TimelineTick;
+  continueGridFromPrevious: boolean;
 }
 
 interface VideoTrack extends BaseTrack {
@@ -991,6 +1196,7 @@ interface VideoClip {
   id: string;
   assetId: string;
   timeline: TimeRange;
+  musicalAnchor?: MusicalAnchor;
   sourceInTick: TimelineTick;
   playbackRateNumerator: number;
   playbackRateDenominator: number;
@@ -1025,6 +1231,7 @@ interface AudioClip {
   id: string;
   assetId: string;
   timeline: TimeRange;
+  musicalAnchor?: MusicalAnchor;
   sourceInTick: TimelineTick;
   gainDb: number;
   fadeInTick: TimelineTick;
@@ -1046,6 +1253,7 @@ interface CommandTrack extends BaseTrack {
   cues: Array<{
     id: string;
     atTick: TimelineTick;
+    musicalAnchor?: MusicalAnchor;
     dispatch: "oncePerTraversal" | "everyPass" | "onEnterOnly";
     command:
       | { type: "osc"; destinationId: string; address: string; arguments: OscArgument[] }
@@ -1059,6 +1267,7 @@ interface AutomationCurve {
   keyframes: Array<{
     id: string;
     atTick: TimelineTick;
+    musicalAnchor?: MusicalAnchor;
     value: number;
     interpolation: "step" | "linear" | "bezier";
     inTangent?: { deltaTick: TimelineTick; deltaValue: number };
@@ -1088,9 +1297,40 @@ Production schemas place finite ranges and maximum lengths on every numeric, str
 - Keyframes are sorted by `(atTick, id)` to make equal-time behavior deterministic.
 - Automation values are finite; `NaN` and infinity are rejected.
 - Asset paths and display names have bounded lengths.
-- Tempo segments are sorted, non-overlapping, and begin at or before tick zero.
+- An event contains at most one Tempo Track; when present it is the first serialized and rendered
+  track.
+- Tempo Clips are positive-duration, event-bounded, sorted, and non-overlapping. BPM-equivalent
+  values, meter, pickup, bar number, and continuation flags are within declared finite limits.
+- A `continueGridFromPrevious` Tempo Clip directly touches a compatible preceding clip; otherwise
+  validation rejects it rather than guessing phase.
+- An active Grid Policy requires a Tempo Track. Runtime-quantized and musically locked objects must
+  resolve to exactly one Tempo Clip over the required boundary or range; the same capabilities are
+  unavailable within uncovered free-time ranges.
+- Every Musical Anchor references a Tempo Clip in the same event, uses a reduced positive rational
+  subdivision, and resolves to the stored diagnostic tick within the defined rounding tolerance.
+- Beat/bar loop exits require continuous grid coverage for the full loop range.
 - Jump transitions resolve to an event and do not cross a prohibited group boundary.
 - Persisted master values use normalized ranges; adapter-specific conversion happens at output.
+
+#### Project v1 to v2 tempo migration
+
+Project-level `tempoMap` is removed in schema v2. Migration is explicit and produces a report:
+
+1. Each v1 event receives its own Tempo Track at index zero.
+2. Relevant project tempo segments are translated into event-local, non-overlapping Tempo Clips and
+   clipped to the event duration.
+3. An event that never used musical timing may omit the generated track when doing so is lossless;
+   otherwise migration prefers preserving musical boundaries over minimizing object count.
+4. Existing beat/bar loop exits and other tempo-dependent objects are rebound to the generated
+   Tempo Clip IDs.
+5. Existing absolute clip/cue ticks remain unchanged. Migration never silently converts them to
+   Musical Anchors.
+6. Ambiguous phase, segment overlap, or uncovered quantized boundaries block automatic migration
+   and open a review panel. The original v1 file remains untouched.
+
+Saving the migrated document writes schema v2 as a new atomic revision. Downgrading to v1 is not
+supported because event-local free-time gaps and independent grid islands cannot be represented
+losslessly by one project tempo map.
 
 ### 10.2 Saving and recovery
 
@@ -1341,6 +1581,7 @@ Targets are measured on a documented reference machine, not treated as universal
 - 32 active audio source channels routed to 16 physical outputs at 48 kHz.
 - 16 DMX universes at configured full refresh.
 - 2,000 DMX automation keyframes in the active event.
+- One pinned Tempo Track with 64 alternating tempo/free-time regions and projected subdivisions.
 - Timeline with 100 tracks and 10,000 visible/editable objects.
 
 ### 15.2 Budgets
@@ -1407,7 +1648,8 @@ The initial UI language may be English, but layouts must tolerate text expansion
 #### Unit tests
 
 - Tick/frame/sample conversions, including 29.97 and 59.94 drop-frame display.
-- Tempo maps and quantized loop exits.
+- Multiple event-local Tempo Clips, tempo-change boundaries, free-time gaps, projected grids, and
+  quantized loop exits.
 - Automation interpolation.
 - State transitions and idempotent commands.
 - DMX merge rules and fixture conversion.
@@ -1417,6 +1659,10 @@ The initial UI language may be English, but layouts must tolerate text expansion
 #### Property-based tests
 
 - Time conversions never move outside documented rounding bounds.
+- Random non-overlapping Tempo Clips never project a musical boundary outside their own range.
+- Trimming or deleting a Tempo Clip never moves absolute-timed objects.
+- Musical Anchors either resolve deterministically inside their referenced Tempo Clip or fail
+  validation without a fallback tempo.
 - Serialization round-trips preserve supported project data.
 - Random seek/loop sequences never dispatch `OncePerTraversal` commands twice.
 - DMX values remain in valid channel ranges.
@@ -1425,7 +1671,7 @@ The initial UI language may be English, but layouts must tolerate text expansion
 #### Golden tests
 
 - Project schema versions.
-- Migrations.
+- Migrations, including project-level v1 tempo maps to event-local v2 Tempo Tracks.
 - Fixture profiles.
 - Compiled plan snapshots.
 - Protocol compatibility.
@@ -1570,7 +1816,8 @@ Each phase ends in a demonstrable vertical slice and automated tests.
 
 - Implement virtualized/canvas timeline rendering.
 - Add track/clip editing, snapping, markers, and undo/redo.
-- Add tempo map and quantized loop exit.
+- Add the pinned event-local Tempo Track, multiple editable Tempo Clips, projected grid islands,
+  free-time fallback, per-track Grid Policies, Musical Anchors, and quantized loop exits.
 - Add simulated automation curves and command cues using the same adapter-neutral plan model that
   later physical DMX output will consume.
 - Add plan compilation and atomic safe apply.
@@ -1614,6 +1861,7 @@ Each phase ends in a demonstrable vertical slice and automated tests.
 | ADR-008 | No scripting in v1 | Reduces security and live-safety risk |
 | ADR-009 | Native engine-owned stage windows | Video survives frontend reload |
 | ADR-010 | Fixture-attribute DMX model | Portable editing and correct merge semantics |
+| ADR-011 | Event-local Tempo Track with bounded Tempo Clips | Supports multiple tempo regions and explicit free-time gaps without leaking musical state across the project |
 
 Each decision should receive a short record in `docs/adr/` when implementation begins, including rejected alternatives and consequences.
 

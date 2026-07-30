@@ -8,7 +8,8 @@ Last updated: 2026-07-29
 - [x] Cargo workspace with isolated domain, timebase, protocol, scheduler, observability, project,
       and test-support crates.
 - [x] Exact 70,560,000 ticks-per-second timebase with supported frame/sample-rate tests.
-- [x] Project v1 JSON Schema and matching Rust domain foundation.
+- [x] Initial project v1 JSON Schema and matching Rust domain foundation (now retained as the
+      migration source for project v2).
 - [x] Versioned Protocol Buffer engine contract with bounded framing.
 - [x] Vendored `protoc` build configuration.
 - [x] Separate Windows `zhow-engine` process.

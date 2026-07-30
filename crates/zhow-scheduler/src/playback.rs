@@ -434,9 +434,7 @@ impl PlaybackMachine {
 
 #[cfg(test)]
 mod tests {
-    use zhow_domain::{
-        Canvas, EventGroup, PlaybackEvent, ProjectMeta, ProjectSettings, TempoSegment,
-    };
+    use zhow_domain::{Canvas, EventGroup, PlaybackEvent, ProjectMeta, ProjectSettings};
     use zhow_timebase::{FrameRate, PROJECT_TICKS_PER_SECOND};
 
     use super::*;
@@ -453,7 +451,7 @@ mod tests {
 
     fn project(events: Vec<PlaybackEvent>) -> ZhowProject {
         ZhowProject {
-            schema_version: 1,
+            schema_version: 2,
             project_id: Uuid::new_v4(),
             meta: ProjectMeta {
                 title: "Test".into(),
@@ -473,12 +471,6 @@ mod tests {
                 master_opacity: 1.0,
                 master_dimmer: 1.0,
             },
-            tempo_map: vec![TempoSegment {
-                start_tick: TimelineTick::ZERO,
-                microseconds_per_quarter: 500_000,
-                time_signature_numerator: 4,
-                time_signature_denominator: 4,
-            }],
             assets: Vec::new(),
             event_groups: vec![EventGroup {
                 id: Uuid::new_v4(),

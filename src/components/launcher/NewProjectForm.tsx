@@ -53,7 +53,6 @@ export function NewProjectForm({ busy, error, onCancel, onCreate }: NewProjectFo
   const [frameRateKey, setFrameRateKey] = useState('60000/1000');
   const [sampleRate, setSampleRate] = useState<44100 | 48000 | 96000>(48000);
   const [canvas, setCanvas] = useState('1920x1080');
-  const [bpm, setBpm] = useState(120);
   const [hardwareExpanded, setHardwareExpanded] = useState(false);
 
   const submit = async (event: FormEvent) => {
@@ -69,9 +68,6 @@ export function NewProjectForm({ busy, error, onCancel, onCreate }: NewProjectFo
       sampleRate,
       canvasWidth: width ?? 1920,
       canvasHeight: height ?? 1080,
-      bpm,
-      timeSignatureNumerator: 4,
-      timeSignatureDenominator: 4,
     });
   };
 
@@ -160,20 +156,8 @@ export function NewProjectForm({ busy, error, onCancel, onCreate }: NewProjectFo
           <option value="3840x2160">3840 × 2160</option>
         </select>
 
-        <label htmlFor="project-bpm">Tempo</label>
-        <div className="input-with-unit">
-          <input
-            id="project-bpm"
-            type="number"
-            min={1}
-            max={999}
-            value={bpm}
-            onChange={(event) => {
-              setBpm(Number(event.target.value));
-            }}
-          />
-          <span>BPM</span>
-        </div>
+        <span>Tempo</span>
+        <output>Added per event with a Tempo Track</output>
       </div>
 
       <button
