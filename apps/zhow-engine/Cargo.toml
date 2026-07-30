@@ -4,6 +4,10 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 
+[features]
+default = []
+asio = ["zhow-audio/asio"]
+
 [dependencies]
 serde_json.workspace = true
 tokio.workspace = true
@@ -17,3 +21,4 @@ zhow-protocol = { path = "../../crates/zhow-protocol" }
 zhow-scheduler = { path = "../../crates/zhow-scheduler" }
 zhow-test-support = { path = "../../crates/zhow-test-support" }
 zhow-timebase = { path = "../../crates/zhow-timebase" }
+zhow-video = { path = "../../crates/zhow-video" }

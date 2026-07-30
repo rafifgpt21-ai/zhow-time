@@ -1,6 +1,9 @@
 import { create } from 'zustand';
 
 import type {
+  AudioConfigurationResult,
+  AudioDeviceInventory,
+  AudioTestToneResult,
   EngineConnection,
   EngineEvent,
   EngineSnapshot,
@@ -12,6 +15,9 @@ interface EngineStore {
   connectionMessage: string;
   snapshot: EngineSnapshot | null;
   lastCommandResult: PlaybackCommandResult | null;
+  audioInventory: AudioDeviceInventory | null;
+  audioConfigurationResult: AudioConfigurationResult | null;
+  audioTestToneResult: AudioTestToneResult | null;
   applyEvent: (event: EngineEvent) => void;
   reset: () => void;
 }
@@ -21,6 +27,9 @@ const initialState = {
   connectionMessage: 'Starting engine connection',
   snapshot: null,
   lastCommandResult: null,
+  audioInventory: null,
+  audioConfigurationResult: null,
+  audioTestToneResult: null,
 };
 
 export const useEngineStore = create<EngineStore>((set) => ({
@@ -36,6 +45,18 @@ export const useEngineStore = create<EngineStore>((set) => ({
 
     if (event.type === 'commandResult') {
       set({ lastCommandResult: event.result });
+      return;
+    }
+    if (event.type === 'audioInventory') {
+      set({ audioInventory: event.inventory });
+      return;
+    }
+    if (event.type === 'audioConfigurationResult') {
+      set({ audioConfigurationResult: event.result });
+      return;
+    }
+    if (event.type === 'audioTestToneResult') {
+      set({ audioTestToneResult: event.result });
       return;
     }
 

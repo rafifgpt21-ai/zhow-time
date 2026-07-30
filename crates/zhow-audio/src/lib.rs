@@ -9,7 +9,11 @@ mod soak;
 pub use media::{
     AudioBlock, AudioProbe, ReadAheadMessage, ReadAheadStream, probe_audio, spawn_read_ahead,
 };
-pub use realtime::{AudioDeviceInfo, AudioTelemetry, CpalAudioOutput, enumerate_output_devices};
+pub use realtime::{
+    AudioDeviceDescriptor, AudioDeviceInfo, AudioDeviceInventory, AudioProfile, AudioStreamOption,
+    AudioTelemetry, CpalAudioOutput, default_audio_profile, enumerate_output_devices,
+    enumerate_output_devices_detailed,
+};
 pub use resample::resample_planar_linear;
 pub use routing::{MAX_LOGICAL_CHANNELS, RoutingMatrix};
 pub use soak::DeterministicAudioHarness;

@@ -1,6 +1,8 @@
 #[cfg(target_os = "windows")]
 mod audio_engine;
 #[cfg(target_os = "windows")]
+mod video_engine;
+#[cfg(target_os = "windows")]
 mod windows_engine;
 
 #[cfg(target_os = "windows")]

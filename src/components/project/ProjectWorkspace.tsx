@@ -1,13 +1,22 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 import { createProjectPackage } from '../../domain/projectPackage';
-import { pickAssetPath, pickPackageExportPath } from '../../projects/projectPickers';
+import { configureAudio, loadAudioSettings, loadPlaybackPlan } from '../../engine/engineClient';
+import { inspectMediaAsset, mediaInfoToAsset } from '../../projects/mediaImport';
+import {
+  pickAssetPath,
+  pickMediaPaths,
+  pickPackageExportPath,
+} from '../../projects/projectPickers';
 import {
   relinkAsset,
   type OpenProject,
   type ProjectRepository,
 } from '../../projects/projectRepository';
 import { PlaybackWorkspace } from '../playback/PlaybackWorkspace';
+import { EventTimelineWorkspace } from '../timeline/EventTimelineWorkspace';
+import { useEngineStore } from '../../store/engineStore';
+import { AudioSetupDialog } from '../audio/AudioSetupDialog';
 
 interface ProjectWorkspaceProps {
   openProject: OpenProject;
@@ -22,7 +31,11 @@ export function ProjectWorkspace({
   onChange,
   onClose,
 }: ProjectWorkspaceProps) {
-  const [workspace, setWorkspace] = useState<'playback' | 'assets'>('playback');
+  const [workspace, setWorkspace] = useState<'timeline' | 'playback' | 'assets'>(
+    openProject.project.eventGroups.some((group) => group.events.length > 0)
+      ? 'timeline'
+      : 'playback',
+  );
   const [selectedAssetId, setSelectedAssetId] = useState<string | null>(
     openProject.project.assets[0]?.id ?? null,
   );
@@ -30,6 +43,54 @@ export function ProjectWorkspace({
     openProject.recovered ? 'Recovered autosave is open. Save to replace the project.' : null,
   );
   const [busy, setBusy] = useState(false);
+  const [audioSetupOpen, setAudioSetupOpen] = useState(false);
+  const transportState = useEngineStore((state) => state.snapshot?.transportState ?? 'stopped');
+  const outputsArmed = useEngineStore((state) => state.snapshot?.outputsArmed ?? false);
+  const connection = useEngineStore((state) => state.connection);
+  const audioConfigurationResult = useEngineStore((state) => state.audioConfigurationResult);
+  const loadedOnce = useRef(false);
+  const restoredAudioSettings = useRef(false);
+
+  useEffect(() => {
+    if (loadedOnce.current && transportState !== 'stopped') {
+      return;
+    }
+    const delay = loadedOnce.current ? 150 : 0;
+    const timer = window.setTimeout(() => {
+      void loadPlaybackPlan(openProject.project, openProject.path)
+        .then(() => {
+          loadedOnce.current = true;
+        })
+        .catch((error: unknown) => {
+          setMessage(error instanceof Error ? error.message : 'Playback plan failed to load');
+        });
+    }, delay);
+    return () => window.clearTimeout(timer);
+  }, [openProject.path, openProject.project, transportState]);
+
+  useEffect(() => {
+    if (connection !== 'connected') {
+      restoredAudioSettings.current = false;
+      return;
+    }
+    if (restoredAudioSettings.current || transportState !== 'stopped' || outputsArmed) {
+      return;
+    }
+    restoredAudioSettings.current = true;
+    void loadAudioSettings()
+      .then((profile) => (profile ? configureAudio(profile) : null))
+      .catch((error: unknown) => {
+        restoredAudioSettings.current = false;
+        setMessage(error instanceof Error ? error.message : 'Audio settings could not be restored');
+      });
+  }, [connection, outputsArmed, transportState]);
+
+  useEffect(() => {
+    if (audioConfigurationResult && !audioConfigurationResult.accepted) {
+      const timer = window.setTimeout(() => setMessage(audioConfigurationResult.message));
+      return () => window.clearTimeout(timer);
+    }
+  }, [audioConfigurationResult]);
 
   useEffect(() => {
     if (!openProject.dirty) return;
@@ -93,12 +154,52 @@ export function ProjectWorkspace({
     }
   };
 
+  const importToLibrary = async () => {
+    setBusy(true);
+    try {
+      const paths = await pickMediaPaths();
+      const imported = [];
+      for (const path of paths) imported.push(mediaInfoToAsset(await inspectMediaAsset(path)));
+      if (imported.length === 0) return;
+      const existingPaths = new Set(
+        openProject.project.assets
+          .map((asset) => asset.absolutePathHint?.toLocaleLowerCase())
+          .filter(Boolean),
+      );
+      const unique = imported.filter(
+        (asset) => !existingPaths.has(asset.absolutePathHint?.toLocaleLowerCase()),
+      );
+      onChange({
+        ...openProject,
+        dirty: true,
+        recovered: false,
+        project: {
+          ...openProject.project,
+          assets: [...openProject.project.assets, ...unique],
+        },
+      });
+      setSelectedAssetId(unique[0]?.id ?? selectedAssetId);
+      setMessage(`Imported ${unique.length} new media asset(s)`);
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : 'Media import failed');
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const selectedAsset =
     openProject.project.assets.find((asset) => asset.id === selectedAssetId) ?? null;
 
   return (
     <section className="project-workspace">
       <nav className="workspace-tabs" aria-label="Project workspaces">
+        <button
+          type="button"
+          className={workspace === 'timeline' ? 'active' : ''}
+          onClick={() => setWorkspace('timeline')}
+        >
+          EVENT TIMELINE
+        </button>
         <button
           type="button"
           className={workspace === 'playback' ? 'active' : ''}
@@ -114,15 +215,24 @@ export function ProjectWorkspace({
           ASSETS <span>{openProject.project.assets.length}</span>
         </button>
         <span className="toolbar-spacer" />
-        <span>Phase 3 · real audio / simulated video + DMX</span>
+        <span>Phase 4 · media timeline / audio + video</span>
       </nav>
 
       <div className="workspace-content">
-        {workspace === 'playback' ? (
+        {workspace === 'timeline' ? (
+          <EventTimelineWorkspace
+            project={openProject.project}
+            onMessage={setMessage}
+            onOpenAudioSetup={() => setAudioSetupOpen(true)}
+            onProjectChange={(project) =>
+              onChange({ ...openProject, project, dirty: true, recovered: false })
+            }
+          />
+        ) : workspace === 'playback' ? (
           <PlaybackWorkspace
             project={openProject.project}
-            projectPath={openProject.path}
             onMessage={setMessage}
+            onOpenAudioSetup={() => setAudioSetupOpen(true)}
             onProjectChange={(project) =>
               onChange({ ...openProject, project, dirty: true, recovered: false })
             }
@@ -134,6 +244,9 @@ export function ProjectWorkspace({
                 <strong>Assets</strong>
                 <span>{openProject.project.assets.length}</span>
                 <span className="toolbar-spacer" />
+                <button type="button" onClick={() => void importToLibrary()} disabled={busy}>
+                  + Import Media
+                </button>
                 <button type="button" onClick={() => void relink()} disabled={!selectedAssetId}>
                   Relink
                 </button>
@@ -241,6 +354,13 @@ export function ProjectWorkspace({
           {busy ? 'Working…' : 'Save Project'}
         </button>
       </div>
+      {audioSetupOpen && (
+        <AudioSetupDialog
+          projectSampleRate={openProject.project.meta.sampleRate}
+          onClose={() => setAudioSetupOpen(false)}
+          onMessage={(nextMessage) => setMessage(nextMessage)}
+        />
+      )}
     </section>
   );
 }

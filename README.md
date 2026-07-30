@@ -1,8 +1,18 @@
 # ZhowTime
 
 ZhowTime is a Windows-first show-control application for synchronized audio, video, DMX, and
-external control cues. Phase 0 foundations, Phase 1 project data, Phase 2 playback, and the Phase 3
-audio-engine software foundation are implemented.
+external control cues. Phase 0 foundations, Phase 1 project data, Phase 2 playback, the Phase 3
+audio engine, and the Phase 4 media-timeline/video foundation are implemented.
+
+Phase 4 currently includes multi-file audio/video import, editable event media clips, audio clip
+timing/rate/fades, bounded FFmpeg video decode, frame scheduling/drop telemetry, deterministic
+composition, corner mapping validation, output identity safety, and a muted desktop preview. Native
+video decoding requires `ffmpeg.exe` beside `zhow-engine.exe` or available on `PATH`; absence is
+reported explicitly and only blocks projects that actually contain video.
+
+For a development build, run `pnpm video:setup` once to download only the FFmpeg sidecar into the
+Cargo target directory. This is an explicit setup action; ZhowTime never downloads executables while
+starting or running a show.
 
 The full product and architecture specification is in [design.md](./design.md).
 

@@ -16,6 +16,12 @@ message Envelope {
     PlaybackCommand playback_command = 16;
     PlaybackCommandResult playback_command_result = 17;
     LoadShowPlan load_show_plan = 18;
+    AudioDeviceInventoryRequest audio_device_inventory_request = 20;
+    AudioDeviceInventory audio_device_inventory = 21;
+    ConfigureAudio configure_audio = 22;
+    AudioConfigurationResult audio_configuration_result = 23;
+    AudioTestTone audio_test_tone = 24;
+    AudioTestToneResult audio_test_tone_result = 25;
   }
 }
 
@@ -57,6 +63,7 @@ message EngineSnapshot {
   uint64 last_command_sequence = 16;
   string last_command_id = 17;
   AudioStatus audio = 18;
+  VideoStatus video = 19;
 }
 
 message DeviceStatus {
@@ -97,6 +104,31 @@ message AudioStatus {
   uint32 media_ready = 17;
   uint32 media_faults = 18;
   string fault = 19;
+  string profile_backend = 20;
+  string profile_device_id = 21;
+  bool monitoring = 22;
+}
+
+message VideoStatus {
+  string backend = 1;
+  bool decoder_available = 2;
+  bool output_online = 3;
+  string output_name = 4;
+  bool playing = 5;
+  bool pre_roll_ready = 6;
+  uint64 queued_frames = 7;
+  uint64 presented_frames = 8;
+  uint64 dropped_frames = 9;
+  uint64 late_frames = 10;
+  uint64 decode_errors = 11;
+  uint32 media_ready = 12;
+  uint32 media_faults = 13;
+  uint64 preview_frame_number = 14;
+  int64 preview_pts_tick = 15;
+  uint32 preview_width = 16;
+  uint32 preview_height = 17;
+  string fault = 18;
+  uint64 gpu_upload_errors = 19;
 }
 
 enum PlaybackAction {
@@ -126,4 +158,73 @@ message PlaybackCommandResult {
   bool accepted = 3;
   bool duplicate = 4;
   string message = 5;
+}
+
+message AudioDeviceInventoryRequest {
+  string request_id = 1;
+  bool refresh = 2;
+}
+
+message AudioStreamOption {
+  uint32 channels = 1;
+  string sample_format = 2;
+  uint32 minimum_sample_rate = 3;
+  uint32 maximum_sample_rate = 4;
+  uint32 minimum_buffer_frames = 5;
+  uint32 maximum_buffer_frames = 6;
+  bool is_default = 7;
+}
+
+message AudioDeviceDescriptor {
+  string id = 1;
+  string backend = 2;
+  string native_id = 3;
+  string name = 4;
+  bool is_default = 5;
+  uint32 default_sample_rate = 6;
+  uint32 default_channels = 7;
+  string default_sample_format = 8;
+  repeated AudioStreamOption stream_options = 9;
+}
+
+message AudioDeviceInventory {
+  string request_id = 1;
+  repeated AudioDeviceDescriptor devices = 2;
+  bool asio_compiled = 3;
+  string error = 4;
+}
+
+message AudioProfile {
+  string backend = 1;
+  string device_id = 2;
+  uint32 sample_rate = 3;
+  uint32 channels = 4;
+  string sample_format = 5;
+  optional uint32 buffer_frames = 6;
+}
+
+message ConfigureAudio {
+  string request_id = 1;
+  AudioProfile profile = 2;
+}
+
+message AudioConfigurationResult {
+  string request_id = 1;
+  bool accepted = 2;
+  string message = 3;
+  AudioProfile active_profile = 4;
+}
+
+message AudioTestTone {
+  string request_id = 1;
+  bool stop = 2;
+  uint32 channel = 3;
+}
+
+message AudioTestToneResult {
+  string request_id = 1;
+  bool accepted = 2;
+  string message = 3;
+  uint32 channel = 4;
+  bool playing = 5;
 }

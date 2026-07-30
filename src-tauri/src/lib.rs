@@ -1,3 +1,4 @@
+mod audio_settings;
 mod engine_bridge;
 mod project_commands;
 
@@ -14,6 +15,7 @@ pub fn run() {
             let bridge = Arc::new(EngineBridge::new());
             app.manage(bridge.clone());
             app.manage(project_commands::ProjectState::new(app.handle())?);
+            app.manage(audio_settings::AudioSettingsState::new(app.handle())?);
             tauri::async_runtime::spawn(engine_bridge::run_manager(bridge));
             Ok(())
         })
@@ -21,6 +23,11 @@ pub fn run() {
             engine_bridge::subscribe_engine,
             engine_bridge::load_playback_plan,
             engine_bridge::send_playback_command,
+            engine_bridge::request_audio_devices,
+            engine_bridge::configure_audio,
+            engine_bridge::send_audio_test_tone,
+            audio_settings::load_audio_settings,
+            audio_settings::save_audio_settings,
             project_commands::list_recent_projects,
             project_commands::create_project,
             project_commands::import_project_source,
@@ -34,6 +41,7 @@ pub fn run() {
             project_commands::remove_recent_project,
             project_commands::export_project_package,
             project_commands::import_project_package,
+            project_commands::inspect_media_asset,
         ])
         .run(tauri::generate_context!())
         .expect("ZhowTime application failed");

@@ -7,20 +7,21 @@ import {
   type ZhowProject,
   validateProject,
 } from '../../domain/project';
-import { loadPlaybackPlan, sendPlaybackCommand } from '../../engine/engineClient';
+import { sendPlaybackCommand } from '../../engine/engineClient';
 import {
   formatTick,
   type AudioStatus,
   type PlaybackCommand,
   type PlaybackMode,
+  type VideoStatus,
 } from '../../protocol/engine';
 import { useEngineStore } from '../../store/engineStore';
 
 interface PlaybackWorkspaceProps {
   project: ZhowProject;
-  projectPath: string;
   onProjectChange: (project: ZhowProject) => void;
   onMessage: (message: string) => void;
+  onOpenAudioSetup: () => void;
 }
 
 interface Diagnostic {
@@ -31,9 +32,9 @@ interface Diagnostic {
 
 export function PlaybackWorkspace({
   project,
-  projectPath,
   onProjectChange,
   onMessage,
+  onOpenAudioSetup,
 }: PlaybackWorkspaceProps) {
   const connection = useEngineStore((state) => state.connection);
   const snapshot = useEngineStore((state) => state.snapshot);
@@ -42,19 +43,20 @@ export function PlaybackWorkspace({
   const [activeGroupId, setActiveGroupId] = useState(project.eventGroups[0]?.id ?? null);
 
   useEffect(() => {
-    void loadPlaybackPlan(project, projectPath).catch((error: unknown) => {
-      onMessage(error instanceof Error ? error.message : 'Playback plan failed to load');
-    });
-  }, [onMessage, project, projectPath]);
-
-  useEffect(() => {
     const reported = BigInt(snapshot?.lastCommandSequence ?? '0');
     if (reported > sequence.current) sequence.current = reported;
   }, [snapshot?.lastCommandSequence]);
 
   const diagnostics = useMemo(
-    () => buildDiagnostics(project, connection, snapshot?.devices ?? [], snapshot?.audio ?? null),
-    [connection, project, snapshot?.audio, snapshot?.devices],
+    () =>
+      buildDiagnostics(
+        project,
+        connection,
+        snapshot?.devices ?? [],
+        snapshot?.audio ?? null,
+        snapshot?.video ?? null,
+      ),
+    [connection, project, snapshot?.audio, snapshot?.devices, snapshot?.video],
   );
   const hasBlocking = diagnostics.some((item) => item.severity === 'blocking');
   const activeGroup =
@@ -110,7 +112,7 @@ export function PlaybackWorkspace({
     return (
       <section className="playback-empty">
         <div>
-          <span>PHASE 3 AUDIO PLAYBACK</span>
+          <span>PHASE 4 AUDIO / VIDEO PLAYBACK</span>
           <strong>No events in this project</strong>
           <p>
             Create a deterministic demo show with audio routing, staging, transport, and every
@@ -199,6 +201,9 @@ export function PlaybackWorkspace({
           >
             {snapshot?.outputsArmed ? '● ARMED' : '○ ARM OUTPUTS'}
           </button>
+          <button type="button" onClick={onOpenAudioSetup}>
+            AUDIO SETUP
+          </button>
         </div>
       </div>
 
@@ -241,8 +246,9 @@ export function PlaybackWorkspace({
         <EventInspector title="INSPECT / STAGING" event={staged} />
         <div className="output-monitor">
           <AudioMonitor audio={snapshot?.audio ?? null} armed={snapshot?.outputsArmed ?? false} />
+          <VideoMonitor video={snapshot?.video ?? null} />
           <div className="simulated-output-strip">
-            {(['video', 'dmx', 'control'] as const).map((kind) => {
+            {(['dmx', 'control'] as const).map((kind) => {
               const device = snapshot?.devices.find((item) => item.kind === kind);
               return (
                 <div key={kind}>
@@ -260,7 +266,7 @@ export function PlaybackWorkspace({
         <div className="preflight-heading">
           <div>
             <span>PREFLIGHT</span>
-            <strong>{hasBlocking ? 'NOT READY' : 'AUDIO READY'}</strong>
+            <strong>{hasBlocking ? 'NOT READY' : 'A/V READY'}</strong>
           </div>
           <b className={hasBlocking ? 'preflight-blocked' : 'preflight-ready'}>
             {diagnostics.filter((item) => item.severity === 'blocking').length} BLOCK
@@ -377,7 +383,15 @@ function AudioMonitor({ audio, armed }: { audio: AudioStatus | null; armed: bool
         <span>AUDIO ENGINE</span>
         <strong>{audio?.deviceName ?? 'Telemetry unavailable'}</strong>
         <b className={audio?.online ? 'status-ok' : 'status-fault'}>
-          {audio?.recovering ? 'RECOVERING' : armed ? (audio?.online ? 'OPEN' : 'FAULT') : 'SAFE'}
+          {audio?.recovering
+            ? 'RECOVERING'
+            : armed
+              ? audio?.online
+                ? 'LIVE OPEN'
+                : 'FAULT'
+              : audio?.monitoring
+                ? 'EDIT MONITOR'
+                : 'SAFE'}
         </b>
       </div>
       <div className="audio-meter-bank">
@@ -417,16 +431,60 @@ function AudioMonitor({ audio, armed }: { audio: AudioStatus | null; armed: bool
   );
 }
 
+function VideoMonitor({ video }: { video: VideoStatus | null }) {
+  const degraded =
+    video &&
+    (video.droppedFrames !== '0' ||
+      video.lateFrames !== '0' ||
+      video.decodeErrors !== '0' ||
+      video.gpuUploadErrors !== '0');
+  return (
+    <section className="video-monitor" aria-label="Video engine telemetry">
+      <div>
+        <span>VIDEO ENGINE</span>
+        <strong>{video?.outputName ?? 'Telemetry unavailable'}</strong>
+        <b className={video?.outputOnline ? 'status-ok' : 'status-fault'}>
+          {video?.outputOnline ? (degraded ? 'DEGRADED' : 'READY') : 'OFFLINE'}
+        </b>
+      </div>
+      <dl>
+        <dt>BACKEND</dt>
+        <dd>{video?.backend ?? '—'}</dd>
+        <dt>PRE-ROLL</dt>
+        <dd>{video?.preRollReady ? 'READY' : 'WAIT'}</dd>
+        <dt>QUEUE</dt>
+        <dd>{video?.queuedFrames ?? '—'} fr</dd>
+        <dt>PRESENT / DROP</dt>
+        <dd>{video ? `${video.presentedFrames} / ${video.droppedFrames}` : '—'}</dd>
+        <dt>LATE / ERR / GPU</dt>
+        <dd>
+          {video ? `${video.lateFrames} / ${video.decodeErrors} / ${video.gpuUploadErrors}` : '—'}
+        </dd>
+        <dt>PREVIEW</dt>
+        <dd>
+          {video?.previewWidth
+            ? `${video.previewWidth}×${video.previewHeight} · #${video.previewFrameNumber}`
+            : '—'}
+        </dd>
+      </dl>
+      {video?.fault && <output>{video.fault}</output>}
+    </section>
+  );
+}
+
 function buildDiagnostics(
   project: ZhowProject,
   connection: string,
   devices: Array<{ kind: string; online: boolean }>,
   audio: AudioStatus | null,
+  video: VideoStatus | null,
 ): Diagnostic[] {
   const eventCount = project.eventGroups.reduce((total, group) => total + group.events.length, 0);
   const issues = validateProject(project);
-  const offline = devices.filter((device) => !device.online);
   const missing = missingAssets(project).length;
+  const videoAssetCount = project.assets.filter((asset) => asset.kind === 'video').length;
+  const simulatedDevices = devices.filter((device) => ['dmx', 'control'].includes(device.kind));
+  const offlineSimulated = simulatedDevices.filter((device) => !device.online);
   return [
     {
       severity: connection === 'connected' ? 'info' : 'blocking',
@@ -456,6 +514,35 @@ function buildDiagnostics(
         : 'Waiting for project scan',
     },
     {
+      severity: videoAssetCount === 0 || video?.decoderAvailable ? 'info' : 'blocking',
+      label: 'Video decoder',
+      detail:
+        videoAssetCount === 0
+          ? 'No video media required by this project'
+          : video?.decoderAvailable
+            ? `${video.backend} · ${video.mediaReady} media ready`
+            : video?.fault || 'FFmpeg sidecar is unavailable',
+    },
+    {
+      severity:
+        videoAssetCount === 0 || (video?.outputOnline && video.preRollReady) ? 'info' : 'blocking',
+      label: 'Stage video pre-roll',
+      detail:
+        videoAssetCount === 0
+          ? 'No stage frames required'
+          : video?.outputOnline
+            ? `${video.queuedFrames} queued · ${video.droppedFrames} dropped`
+            : 'Configured stage output is offline',
+    },
+    {
+      severity:
+        video && (video.droppedFrames !== '0' || video.decodeErrors !== '0') ? 'warning' : 'info',
+      label: 'Video presentation health',
+      detail: video
+        ? `${video.presentedFrames} presented · ${video.droppedFrames} dropped · ${video.lateFrames} late`
+        : 'Waiting for telemetry',
+    },
+    {
       severity: issues.length === 0 ? 'info' : 'blocking',
       label: 'Project validation',
       detail: issues.length === 0 ? 'Schema and domain checks passed' : `${issues.length} issue(s)`,
@@ -466,9 +553,9 @@ function buildDiagnostics(
       detail: `${eventCount} event(s) across ${project.eventGroups.length} group(s)`,
     },
     {
-      severity: offline.length === 0 && devices.length > 0 ? 'info' : 'blocking',
-      label: 'Virtual devices',
-      detail: `${devices.length - offline.length}/${devices.length} simulated sinks ready`,
+      severity: offlineSimulated.length === 0 && simulatedDevices.length > 0 ? 'info' : 'blocking',
+      label: 'Control simulations',
+      detail: `${simulatedDevices.length - offlineSimulated.length}/${simulatedDevices.length} virtual sinks ready`,
     },
     {
       severity: missing === 0 ? 'info' : 'warning',

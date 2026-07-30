@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react';
+import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it } from 'vitest';
 
@@ -35,7 +35,9 @@ describe('App', () => {
     expect((await screen.findAllByText('House Open')).length).toBeGreaterThan(0);
     expect(screen.getByText('DMX safety boundary')).toBeVisible();
 
-    await user.click(screen.getByRole('button', { name: 'GO' }));
+    const go = screen.getByRole('button', { name: 'GO' });
+    await waitFor(() => expect(go).toBeEnabled());
+    await user.click(go);
     expect((await screen.findAllByText('PLAYING')).length).toBeGreaterThan(0);
   });
 });

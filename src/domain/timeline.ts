@@ -1,0 +1,322 @@
+import {
+  createDefaultVideoSettings,
+  PROJECT_TICKS_PER_SECOND,
+  type GridPolicy,
+  type MediaClip,
+  type PlaybackEvent,
+  type ProjectAsset,
+  type ProjectTrack,
+  type ZhowProject,
+} from './project';
+import type { MediaImportInfo } from '../projects/mediaImport';
+
+const DEFAULT_MEDIA_DURATION_TICK = PROJECT_TICKS_PER_SECOND * 10n;
+
+export interface TimelineSelection {
+  eventId: string;
+  trackId: string;
+  clipId: string;
+}
+
+export function addPlaybackEvent(
+  project: ZhowProject,
+  groupId = project.eventGroups[0]?.id ?? crypto.randomUUID(),
+  eventId = crypto.randomUUID(),
+): { project: ZhowProject; eventId: string } {
+  const event: PlaybackEvent = {
+    id: eventId,
+    name: 'New Event',
+    durationTick: (PROJECT_TICKS_PER_SECOND * 30n).toString(),
+    nextAction: 'waitForGo',
+    tracks: [],
+  };
+  const groupExists = project.eventGroups.some((group) => group.id === groupId);
+  return {
+    eventId,
+    project: {
+      ...project,
+      eventGroups: groupExists
+        ? project.eventGroups.map((group) =>
+            group.id === groupId ? { ...group, events: [...group.events, event] } : group,
+          )
+        : [
+            ...project.eventGroups,
+            { id: groupId, name: 'Show', color: '#42c9bb', events: [event] },
+          ],
+    },
+  };
+}
+
+export function updatePlaybackEvent(
+  project: ZhowProject,
+  eventId: string,
+  patch: Partial<Pick<PlaybackEvent, 'name' | 'durationTick' | 'nextAction'>>,
+): ZhowProject {
+  return updateEvent(project, eventId, (event) => {
+    const next = { ...event, ...patch };
+    if (!next.name.trim()) throw new Error('Event name cannot be empty');
+    const duration = BigInt(next.durationTick);
+    const lastClipEnd = event.tracks.reduce(
+      (maximum, track) =>
+        (track.clips ?? []).reduce((trackMaximum, clip) => {
+          const end = BigInt(clip.startTick) + BigInt(clip.durationTick);
+          return end > trackMaximum ? end : trackMaximum;
+        }, maximum),
+      0n,
+    );
+    if (duration <= 0n || duration < lastClipEnd) {
+      throw new Error('Event duration cannot end before its last media clip');
+    }
+    return next;
+  });
+}
+
+export function importAndPlaceMedia(
+  project: ZhowProject,
+  eventId: string,
+  info: MediaImportInfo,
+  requestedStartTick: bigint,
+  ids: { assetId?: string; trackId?: string; clipId?: string } = {},
+): { project: ZhowProject; selection: TimelineSelection } {
+  const existingAsset = project.assets.find(
+    (asset) =>
+      asset.absolutePathHint?.toLocaleLowerCase() === info.canonicalPath.toLocaleLowerCase(),
+  );
+  const asset: ProjectAsset =
+    existingAsset ??
+    ({
+      id: ids.assetId ?? crypto.randomUUID(),
+      kind: info.kind,
+      displayName: info.displayName,
+      absolutePathHint: info.canonicalPath,
+      byteLength: info.byteLength,
+    } satisfies ProjectAsset);
+  const trackId = ids.trackId ?? crypto.randomUUID();
+  const clipId = ids.clipId ?? crypto.randomUUID();
+  const mediaDuration = info.durationTick ? BigInt(info.durationTick) : DEFAULT_MEDIA_DURATION_TICK;
+  const startTick = requestedStartTick < 0n ? 0n : requestedStartTick;
+  const durationTick = mediaDuration > 0n ? mediaDuration : DEFAULT_MEDIA_DURATION_TICK;
+  let eventFound = false;
+  const eventGroups = project.eventGroups.map((group) => ({
+    ...group,
+    events: group.events.map((event) => {
+      if (event.id !== eventId) return event;
+      eventFound = true;
+      const endTick = startTick + durationTick;
+      const track: ProjectTrack = {
+        id: trackId,
+        name: stripExtension(info.displayName),
+        type: info.kind,
+        enabled: true,
+        muted: false,
+        locked: false,
+        clips: [
+          {
+            id: clipId,
+            assetId: asset.id,
+            startTick: startTick.toString(),
+            durationTick: durationTick.toString(),
+            sourceInTick: '0',
+            playbackRate: 1,
+            fadeInTick: '0',
+            fadeOutTick: '0',
+          },
+        ],
+        ...(info.kind === 'audio'
+          ? {
+              audio: {
+                gainDb: 0,
+                pan: 0,
+                outputChannels: [1, 2],
+              },
+            }
+          : { video: createDefaultVideoSettings() }),
+      };
+      return {
+        ...event,
+        durationTick: (endTick > BigInt(event.durationTick)
+          ? endTick
+          : BigInt(event.durationTick)
+        ).toString(),
+        tracks: [...event.tracks, track],
+      };
+    }),
+  }));
+  if (!eventFound) throw new Error(`Event ${eventId} does not exist`);
+  return {
+    project: {
+      ...project,
+      assets: existingAsset ? project.assets : [...project.assets, asset],
+      eventGroups,
+    },
+    selection: { eventId, trackId, clipId },
+  };
+}
+
+export function addContentTrack(
+  project: ZhowProject,
+  eventId: string,
+  type: 'audio' | 'video',
+  id = crypto.randomUUID(),
+): ZhowProject {
+  return updateEvent(project, eventId, (event) => ({
+    ...event,
+    tracks: [
+      ...event.tracks,
+      {
+        id,
+        name: type === 'audio' ? 'Audio Track' : 'Video Track',
+        type,
+        enabled: true,
+        muted: false,
+        locked: false,
+        clips: [],
+        ...(type === 'audio'
+          ? { audio: { gainDb: 0, pan: 0, outputChannels: [1, 2] } }
+          : { video: createDefaultVideoSettings() }),
+      },
+    ],
+  }));
+}
+
+export function updateMediaClip(
+  project: ZhowProject,
+  selection: TimelineSelection,
+  patch: Partial<Omit<MediaClip, 'id' | 'assetId'>>,
+): ZhowProject {
+  return updateEvent(project, selection.eventId, (event) => ({
+    ...event,
+    tracks: event.tracks.map((track) => {
+      if (track.id !== selection.trackId || track.locked) return track;
+      const clips = (track.clips ?? [])
+        .map((clip) => (clip.id === selection.clipId ? { ...clip, ...patch } : clip))
+        .sort((left, right) => Number(BigInt(left.startTick) - BigInt(right.startTick)));
+      assertValidClipLayout(event, clips);
+      return { ...track, clips };
+    }),
+  }));
+}
+
+export function removeMediaClip(project: ZhowProject, selection: TimelineSelection): ZhowProject {
+  return updateEvent(project, selection.eventId, (event) => ({
+    ...event,
+    tracks: event.tracks.map((track) =>
+      track.id === selection.trackId
+        ? { ...track, clips: (track.clips ?? []).filter((clip) => clip.id !== selection.clipId) }
+        : track,
+    ),
+  }));
+}
+
+export function snapTimelineTick(
+  event: PlaybackEvent,
+  track: ProjectTrack,
+  requestedTick: bigint,
+): bigint {
+  const policy = track.gridPolicy;
+  if (!policy?.editSnap) return clampTick(requestedTick, 0n, BigInt(event.durationTick));
+  const tempoTrack = event.tracks.find((candidate) => candidate.type === 'tempo');
+  const tempoClip = tempoTrack?.tempo?.clips.find((clip) => {
+    const start = BigInt(clip.startTick);
+    return requestedTick >= start && requestedTick < start + BigInt(clip.durationTick);
+  });
+  if (!tempoClip) {
+    // A tempo gap is deliberately time-based and has no musical quantization.
+    return clampTick(requestedTick, 0n, BigInt(event.durationTick));
+  }
+  const start = BigInt(tempoClip.startTick);
+  const end = start + BigInt(tempoClip.durationTick);
+  const quarter =
+    (PROJECT_TICKS_PER_SECOND * BigInt(tempoClip.microsecondsPerQuarter)) / 1_000_000n;
+  const interval = divisionTicks(
+    policy,
+    quarter,
+    tempoClip.timeSignatureNumerator,
+    tempoClip.timeSignatureDenominator,
+  );
+  if (interval <= 0n) return requestedTick;
+  const anchor = start - BigInt(tempoClip.pickupOffsetTick);
+  const relative = requestedTick - anchor;
+  const lower = floorDiv(relative, interval) * interval + anchor;
+  const upper = lower + interval;
+  const snapped = requestedTick - lower <= upper - requestedTick ? lower : upper;
+  return clampTick(snapped, start, end);
+}
+
+function divisionTicks(
+  policy: GridPolicy,
+  quarter: bigint,
+  numerator: number,
+  denominator: number,
+): bigint {
+  const beat = (quarter * 4n) / BigInt(denominator);
+  switch (policy.division) {
+    case 'bar':
+      return beat * BigInt(numerator);
+    case 'beat':
+      return beat;
+    case 'half':
+      return quarter * 2n;
+    case 'quarter':
+      return quarter;
+    case 'eighth':
+      return quarter / 2n;
+    case 'sixteenth':
+      return quarter / 4n;
+    case 'thirtySecond':
+      return quarter / 8n;
+    case 'eighthTriplet':
+      return quarter / 3n;
+    case 'sixteenthTriplet':
+      return quarter / 6n;
+  }
+}
+
+function assertValidClipLayout(event: PlaybackEvent, clips: MediaClip[]): void {
+  let previousEnd = 0n;
+  for (const clip of clips) {
+    const start = BigInt(clip.startTick);
+    const duration = BigInt(clip.durationTick);
+    const end = start + duration;
+    if (
+      start < previousEnd ||
+      duration <= 0n ||
+      end > BigInt(event.durationTick) ||
+      BigInt(clip.sourceInTick) < 0n
+    ) {
+      throw new Error('Clip edit would overlap another clip or leave the event boundary');
+    }
+    previousEnd = end;
+  }
+}
+
+function updateEvent(
+  project: ZhowProject,
+  eventId: string,
+  update: (event: PlaybackEvent) => PlaybackEvent,
+): ZhowProject {
+  let found = false;
+  const eventGroups = project.eventGroups.map((group) => ({
+    ...group,
+    events: group.events.map((event) => {
+      if (event.id !== eventId) return event;
+      found = true;
+      return update(event);
+    }),
+  }));
+  if (!found) throw new Error(`Event ${eventId} does not exist`);
+  return { ...project, eventGroups };
+}
+
+function clampTick(value: bigint, minimum: bigint, maximum: bigint): bigint {
+  return value < minimum ? minimum : value > maximum ? maximum : value;
+}
+
+function floorDiv(value: bigint, divisor: bigint): bigint {
+  const quotient = value / divisor;
+  return value < 0n && value % divisor !== 0n ? quotient - 1n : quotient;
+}
+
+function stripExtension(name: string): string {
+  return name.replace(/\.[^/.]+$/, '') || name;
+}

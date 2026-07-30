@@ -12,7 +12,7 @@ use zhow_domain::{
     CURRENT_SCHEMA_VERSION, Canvas, EventGroup, ProjectMeta, ProjectSettings, ZhowProject,
 };
 use zhow_project::{AssetResolution, load, parse_and_validate, scan_assets};
-use zhow_timebase::FrameRate;
+use zhow_timebase::{FrameRate, PROJECT_TICKS_PER_SECOND};
 
 pub struct ProjectState {
     recents_path: PathBuf,
@@ -77,6 +77,95 @@ pub struct NewProjectInput {
 #[serde(rename_all = "camelCase")]
 struct RecentStore {
     projects: Vec<RecentProjectDto>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MediaImportInfo {
+    canonical_path: String,
+    display_name: String,
+    kind: String,
+    byte_length: String,
+    duration_tick: Option<String>,
+    detail: String,
+}
+
+#[tauri::command]
+pub fn inspect_media_asset(path: String) -> Result<MediaImportInfo, String> {
+    let canonical = PathBuf::from(path)
+        .canonicalize()
+        .map_err(|error| format!("Media file could not be opened: {error}"))?;
+    if !canonical.is_file() {
+        return Err("Selected media path is not a file".into());
+    }
+    let extension = canonical
+        .extension()
+        .and_then(|value| value.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let kind = media_kind(&extension)
+        .ok_or_else(|| format!("Unsupported audio/video file extension: {extension}"))?;
+    let metadata = fs::metadata(&canonical)
+        .map_err(|error| format!("Media metadata could not be read: {error}"))?;
+    let display_name = canonical
+        .file_name()
+        .and_then(|value| value.to_str())
+        .unwrap_or("Imported media")
+        .to_owned();
+    let (duration_seconds, detail) = if kind == "audio" {
+        let probe = zhow_audio::probe_audio(&canonical).map_err(|error| error.to_string())?;
+        (
+            probe.duration_seconds,
+            format!(
+                "{} Hz · {} channel(s) · {}",
+                probe.sample_rate, probe.channels, probe.codec
+            ),
+        )
+    } else {
+        match zhow_video::probe_video(&canonical) {
+            Ok(probe) => (
+                probe.duration_seconds,
+                format!(
+                    "{}×{} · {:.3} fps · {}",
+                    probe.width, probe.height, probe.frames_per_second, probe.pixel_format
+                ),
+            ),
+            Err(error) => (
+                None,
+                format!("Imported; native video probe pending: {error}"),
+            ),
+        }
+    };
+    let duration_tick = duration_seconds.map(|seconds| {
+        (seconds.max(0.0) * PROJECT_TICKS_PER_SECOND as f64)
+            .round()
+            .min(i64::MAX as f64)
+            .to_string()
+    });
+    Ok(MediaImportInfo {
+        canonical_path: canonical.to_string_lossy().into_owned(),
+        display_name,
+        kind: kind.into(),
+        byte_length: metadata.len().to_string(),
+        duration_tick,
+        detail,
+    })
+}
+
+fn media_kind(extension: &str) -> Option<&'static str> {
+    if matches!(
+        extension,
+        "wav" | "wave" | "flac" | "mp3" | "aac" | "m4a" | "ogg" | "oga" | "opus" | "aiff" | "aif"
+    ) {
+        Some("audio")
+    } else if matches!(
+        extension,
+        "mp4" | "mov" | "mkv" | "webm" | "avi" | "m4v" | "mpeg" | "mpg" | "wmv"
+    ) {
+        Some("video")
+    } else {
+        None
+    }
 }
 
 #[tauri::command(async)]
@@ -390,4 +479,16 @@ fn sanitize_folder_name(value: &str) -> String {
         .chars()
         .take(160)
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::media_kind;
+
+    #[test]
+    fn import_filter_accepts_supported_audio_and_video_only() {
+        assert_eq!(media_kind("wav"), Some("audio"));
+        assert_eq!(media_kind("mov"), Some("video"));
+        assert_eq!(media_kind("exe"), None);
+    }
 }

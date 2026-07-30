@@ -1,0 +1,21 @@
+[package]
+name = "zhow-video"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[features]
+download-ffmpeg = ["ffmpeg-sidecar/download_ffmpeg"]
+
+[dependencies]
+ffmpeg-sidecar.workspace = true
+pollster.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+wgpu.workspace = true
+zhow-timebase = { path = "../zhow-timebase" }
+
+[[bin]]
+name = "zhow-video-setup"
+path = "src/bin/setup.rs"
+required-features = ["download-ffmpeg"]

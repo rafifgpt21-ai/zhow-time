@@ -855,6 +855,9 @@ Transitions can define:
 Responsibilities:
 
 - Device discovery and stable-device selection.
+- A machine-local, versioned hardware profile containing backend, stable device ID, sample rate,
+  channel count, sample format, and default/fixed buffer choice. Hardware profiles are never stored
+  in portable project files.
 - Decode compressed and PCM assets into an ahead-of-time buffer/cache.
 - Sample-rate conversion outside the callback.
 - Mix track gain, pan, fades, and optional EQ.
@@ -868,7 +871,9 @@ Backends:
   format exposed by the host.
 - Windows optional low-latency build: ASIO behind the `zhow-audio/asio` Cargo feature. ASIO is not
   part of the default developer build because it requires the external ASIO SDK and LLVM/Clang;
-  its driver matrix is validated during production hardware qualification.
+  its driver matrix is validated during production hardware qualification. The normal
+  distributable build remains WASAPI-only. ASIO-enabled local builds are not distributed until an
+  applicable Steinberg license is confirmed; the open SDK route is GPLv3.
 - macOS phase: CoreAudio.
 - Linux phase: JACK/ALSA subject to a separate support decision.
 
@@ -890,6 +895,19 @@ Physical audio follows the same explicit safety lifecycle as other live output:
 4. While audio is active, device sample position is the transport delta source.
 5. Disarm closes the stream. Device or callback failure pauses transport and preserves the
    playhead.
+
+Edit monitoring is a deliberate exception to the live-output arm gate. In Edit mode, Timeline Play
+opens the selected single-device hardware profile and keeps its callback open but silent between
+plays. The monitor sample position is still the master clock. Rehearsal and Live modes require
+`ARM OUTPUTS`; they never auto-arm. Applying a hardware profile or emitting the bounded per-channel
+test tone requires stopped transport and disarmed outputs. Failed reconfiguration retains the
+previous working stream and never silently switches from ASIO to WASAPI.
+
+Audio Setup is a dense global panel available from Timeline and Playback. It exposes backend and
+device selection, supported rate/channel/format combinations, default or supported fixed buffers,
+estimated latency, per-channel meters and two-second 1 kHz/-20 dBFS channel tests, callback load,
+queue depth, underflows, and device faults. Successful profiles are atomically persisted in the
+Tauri app configuration directory.
 
 Device loss policy:
 
@@ -924,6 +942,45 @@ Each output defines:
 Missing-display behavior defaults to disabling that output and raising a blocking preflight error in Live Mode. The engine must never silently reroute stage video to the operator display.
 
 Video decode is pre-rolled. A cue is Ready only when required first frames and audio buffers are available.
+
+Phase 4 implementation contract:
+
+- FFmpeg is a sidecar executable, resolved beside `zhow-engine` first and then from `PATH`. ZhowTime
+  never downloads or replaces an executable during show startup.
+- The decoder emits timestamped RGB frames through a bounded queue. A slow renderer creates visible
+  dropped-frame telemetry; it must never create back-pressure on the audio callback.
+- The frame scheduler presents the newest due frame from the audio-derived event tick, drops older
+  due frames, and retains future frames for pre-roll.
+- CPU composition remains the deterministic reference path for tests. The production path uploads the
+  same validated frames and corner geometry to GPU textures.
+- The WebView preview is muted and reduced-priority. It may be paused or degraded without affecting
+  the engine-owned playback plan.
+- A missing FFmpeg sidecar, unresolved media file, folded corner quad, ambiguous display identity, or
+  missing assigned stage display is explicit preflight state. None may silently select another output.
+- Audio-only projects remain usable without FFmpeg. FFmpeg becomes a blocking Live Mode requirement
+  only when the loaded project contains video media.
+
+### 9.2.1 Phase 4 event-timeline baseline
+
+Phase 4 pulls the practical media-editing baseline forward from Phase 5 so video and audio playback
+can be exercised with real authored events:
+
+- Import multiple audio/video files in one operation, inspect their type and duration, and add durable
+  asset references without copying or transcoding the source unexpectedly.
+- Place every imported item as a typed media clip on an event track at the edit playhead.
+- Move, trim-start, trim-end, edit source-in, playback rate, fades, and clip duration.
+- Create audio and video tracks and retain deterministic non-overlap ordering.
+- Extend the event duration when an imported clip would otherwise be truncated.
+- Show the pinned Tempo Track above content tracks. Musical snapping is active only inside a Tempo
+  Clip when the target track opts into edit snapping.
+- In every gap between Tempo Clips, the ruler remains time-based and the editor returns the requested
+  tick unchanged; no stale tempo region may leak quantization into that gap.
+- Keep the timeline dense: fixed track headers, horizontally zoomable lanes, no ornamental whitespace,
+  compact numeric inspection, and direct transport/stage/arm actions.
+
+Phase 5 still owns advanced authoring: virtualized very-large timelines, multi-selection, ripple/slip,
+undo/redo history, markers, automation/keyframe curves, loop editing, Musical Anchor rebasing, and
+atomic safe-apply of a compiled plan.
 
 ### 9.3 DMX engine
 
@@ -1192,6 +1249,17 @@ interface VideoTrack extends BaseTrack {
   opacity: AutomationCurve;
 }
 
+interface MediaClip {
+  id: string;
+  assetId: string;
+  startTick: TimelineTick;
+  durationTick: TimelineTick;
+  sourceInTick: TimelineTick;
+  playbackRate: number;
+  fadeInTick: TimelineTick;
+  fadeOutTick: TimelineTick;
+}
+
 interface VideoClip {
   id: string;
   assetId: string;
@@ -1433,6 +1501,14 @@ Telemetry is rate-limited:
 - Meters: up to 30 updates/s with aggregation.
 - Device health: on change plus a low-rate heartbeat.
 - DMX channel inspection: opt-in for selected universes only.
+
+The 30 Hz transport stream is authoritative telemetry, not the visual frame rate. The Timeline
+anchors one shared ruler/track playhead to each snapshot and extrapolates it with
+`requestAnimationFrame` and `performance.now()`. Its transform is updated directly on every display
+animation frame, with no application FPS cap, so 60/120/144/240 Hz panels follow the WebView's
+native cadence without rerendering clips. Extrapolation clamps at event bounds, stops after 250 ms
+without fresh telemetry, and applies pause, stop, wait, disconnect, event changes, and large clock
+corrections immediately.
 
 The frontend requests a full snapshot after reconnect and applies only deltas whose base revision matches.
 
@@ -1809,13 +1885,18 @@ Each phase ends in a demonstrable vertical slice and automated tests.
 - Add video track controls and four-corner mapping.
 - Add output identity checks and reduced-rate UI preview.
 - Add AV sync and dropped-frame tests.
+- Pull forward the usable media-timeline baseline: audio/video import, typed clip placement, dense
+  track lanes, move/trim/source-in/rate/fade editing, tempo-region visualization, and snap-free tempo
+  gaps.
+- Make the Phase 3 audio engine consume authored audio clips rather than only event-wide media.
 
-**Exit:** reference 4K workload maintains audio integrity and reports video degradation correctly.
+**Exit:** an operator can import audio/video, author and perform an event, and the reference 4K
+workload maintains audio integrity while reporting video degradation correctly.
 
 ### Phase 5 — timeline editor and loop logic
 
-- Implement virtualized/canvas timeline rendering.
-- Add track/clip editing, snapping, markers, and undo/redo.
+- Scale the Phase 4 editor to virtualized/canvas rendering for very large shows.
+- Add multi-selection, ripple/slip editing, markers, automation/keyframes, and undo/redo.
 - Add the pinned event-local Tempo Track, multiple editable Tempo Clips, projected grid islands,
   free-time fallback, per-track Grid Policies, Musical Anchors, and quantized loop exits.
 - Add simulated automation curves and command cues using the same adapter-neutral plan model that

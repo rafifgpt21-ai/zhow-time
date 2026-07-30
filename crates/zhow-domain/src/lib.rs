@@ -118,6 +118,10 @@ pub struct Track {
     pub tempo: Option<TempoTrackSettings>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub grid_policy: Option<GridPolicy>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub clips: Vec<MediaClip>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub video: Option<VideoTrackSettings>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -128,6 +132,66 @@ pub struct AudioTrackSettings {
     pub gain_db: f32,
     pub pan: f32,
     pub output_channels: Vec<u16>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MediaClip {
+    pub id: Uuid,
+    pub asset_id: Uuid,
+    pub start_tick: TimelineTick,
+    pub duration_tick: TimelineTick,
+    pub source_in_tick: TimelineTick,
+    pub playback_rate: f32,
+    pub fade_in_tick: TimelineTick,
+    pub fade_out_tick: TimelineTick,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct VideoTrackSettings {
+    pub opacity: f32,
+    pub blend_mode: VideoBlendMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_id: Option<String>,
+    pub transform: VideoTransform,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum VideoBlendMode {
+    Normal,
+    Add,
+    Multiply,
+    Screen,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct VideoTransform {
+    pub position_x: f32,
+    pub position_y: f32,
+    pub scale_x: f32,
+    pub scale_y: f32,
+    pub rotation_degrees: f32,
+    pub crop: VideoCrop,
+    pub corner_pin: [NormalizedPoint; 4],
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct VideoCrop {
+    pub left: f32,
+    pub top: f32,
+    pub right: f32,
+    pub bottom: f32,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct NormalizedPoint {
+    pub x: f32,
+    pub y: f32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -292,6 +356,8 @@ impl ZhowProject {
                     }
                     if track.kind == TrackKind::Tempo {
                         if track.audio.is_some()
+                            || track.video.is_some()
+                            || !track.clips.is_empty()
                             || track.grid_policy.is_some()
                             || track.enabled.is_some()
                             || track.muted.is_some()
@@ -335,6 +401,90 @@ impl ZhowProject {
                         }
                         if track.enabled.is_none() || track.muted.is_none() {
                             return Err(ValidationError::InvalidTrack(track.id));
+                        }
+                    }
+                    if track.kind != TrackKind::Video && track.video.is_some() {
+                        return Err(ValidationError::InvalidVideoTrack(track.id));
+                    }
+                    if !track.clips.is_empty()
+                        && !matches!(track.kind, TrackKind::Audio | TrackKind::Video)
+                    {
+                        return Err(ValidationError::InvalidMediaClip(track.clips[0].id));
+                    }
+                    let mut previous_clip_end = None;
+                    for clip in &track.clips {
+                        ensure_unique(&mut ids, clip.id)?;
+                        let end = clip
+                            .start_tick
+                            .checked_add(clip.duration_tick)
+                            .ok_or(ValidationError::InvalidMediaClip(clip.id))?;
+                        let valid_asset = self.assets.iter().any(|asset| {
+                            asset.id == clip.asset_id
+                                && matches!(
+                                    (track.kind, asset.kind),
+                                    (TrackKind::Audio, AssetKind::Audio)
+                                        | (TrackKind::Video, AssetKind::Video)
+                                )
+                        });
+                        if clip.start_tick < TimelineTick::ZERO
+                            || clip.duration_tick <= TimelineTick::ZERO
+                            || clip.source_in_tick < TimelineTick::ZERO
+                            || end > event.duration_tick
+                            || previous_clip_end.is_some_and(|previous| clip.start_tick < previous)
+                            || !clip.playback_rate.is_finite()
+                            || !(0.05..=8.0).contains(&clip.playback_rate)
+                            || clip.fade_in_tick < TimelineTick::ZERO
+                            || clip.fade_out_tick < TimelineTick::ZERO
+                            || clip.fade_in_tick > clip.duration_tick
+                            || clip.fade_out_tick > clip.duration_tick
+                            || !valid_asset
+                        {
+                            return Err(ValidationError::InvalidMediaClip(clip.id));
+                        }
+                        previous_clip_end = Some(end);
+                    }
+                    if let Some(video) = &track.video {
+                        let transform = &video.transform;
+                        let values = [
+                            video.opacity,
+                            transform.position_x,
+                            transform.position_y,
+                            transform.scale_x,
+                            transform.scale_y,
+                            transform.rotation_degrees,
+                            transform.crop.left,
+                            transform.crop.top,
+                            transform.crop.right,
+                            transform.crop.bottom,
+                        ];
+                        let crop_is_valid = [
+                            transform.crop.left,
+                            transform.crop.top,
+                            transform.crop.right,
+                            transform.crop.bottom,
+                        ]
+                        .iter()
+                        .all(|value| (0.0..=1.0).contains(value))
+                            && transform.crop.left + transform.crop.right < 1.0
+                            && transform.crop.top + transform.crop.bottom < 1.0;
+                        if values.iter().any(|value| !value.is_finite())
+                            || !(0.0..=1.0).contains(&video.opacity)
+                            || !(0.01..=32.0).contains(&transform.scale_x)
+                            || !(0.01..=32.0).contains(&transform.scale_y)
+                            || !crop_is_valid
+                            || transform.corner_pin.iter().any(|point| {
+                                !point.x.is_finite()
+                                    || !point.y.is_finite()
+                                    || !(-4.0..=4.0).contains(&point.x)
+                                    || !(-4.0..=4.0).contains(&point.y)
+                            })
+                            || !convex_quad(&transform.corner_pin)
+                            || video
+                                .output_id
+                                .as_ref()
+                                .is_some_and(|id| id.trim().is_empty() || id.len() > 260)
+                        {
+                            return Err(ValidationError::InvalidVideoTrack(track.id));
                         }
                     }
                     if track.grid_policy.as_ref().is_some_and(|policy| {
@@ -390,6 +540,25 @@ fn invalid_name(value: &str) -> bool {
     value.trim().is_empty() || value.chars().count() > 200
 }
 
+fn convex_quad(points: &[NormalizedPoint; 4]) -> bool {
+    let mut sign = 0.0_f32;
+    for index in 0..4 {
+        let a = points[index];
+        let b = points[(index + 1) % 4];
+        let c = points[(index + 2) % 4];
+        let cross = (b.x - a.x) * (c.y - b.y) - (b.y - a.y) * (c.x - b.x);
+        if cross.abs() < f32::EPSILON {
+            return false;
+        }
+        if sign == 0.0 {
+            sign = cross.signum();
+        } else if cross.signum() != sign {
+            return false;
+        }
+    }
+    true
+}
+
 fn ensure_unique(ids: &mut HashSet<Uuid>, id: Uuid) -> Result<(), ValidationError> {
     if ids.insert(id) {
         Ok(())
@@ -426,6 +595,10 @@ pub enum ValidationError {
     InvalidAudioTrack(Uuid),
     #[error("audio track {track_id} references missing or non-audio asset {asset_id}")]
     InvalidAudioTrackAsset { track_id: Uuid, asset_id: Uuid },
+    #[error("video track {0} has invalid composition or output settings")]
+    InvalidVideoTrack(Uuid),
+    #[error("media clip {0} has invalid timing, rate, fade, or asset reference")]
+    InvalidMediaClip(Uuid),
     #[error("event {0} must contain at most one tempo track, serialized first")]
     InvalidTempoTrackOrder(Uuid),
     #[error("tempo track {0} has invalid structural settings")]

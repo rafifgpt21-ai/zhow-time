@@ -87,7 +87,7 @@ export function App() {
       )}
 
       <footer className="status-strip">
-        <span>ZhowTime 0.1.0 · Phase 2</span>
+        <span>ZhowTime 0.1.0 · Phase 4</span>
         <span className="status-spacer" />
         <span>
           {openProject

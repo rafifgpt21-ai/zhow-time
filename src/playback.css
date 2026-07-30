@@ -51,6 +51,735 @@
   grid-template-columns: minmax(420px, 1fr) minmax(260px, 310px);
 }
 
+.timeline-empty {
+  display: grid;
+  height: 100%;
+  place-content: center;
+  color: var(--muted);
+  text-align: center;
+}
+
+.timeline-empty strong {
+  color: var(--text);
+}
+
+.timeline-empty button {
+  justify-self: center;
+  margin-top: 8px;
+}
+
+.timeline-workspace {
+  display: grid;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  grid-template:
+    'toolbar toolbar toolbar' 35px
+    'events editor inspector' minmax(0, 1fr)
+    / 176px minmax(460px, 1fr) 250px;
+  background: #101419;
+}
+
+.timeline-toolbar {
+  display: flex;
+  min-width: 0;
+  grid-area: toolbar;
+  align-items: center;
+  gap: 4px;
+  border-bottom: 1px solid var(--line);
+  background: #181d22;
+  padding: 4px 5px;
+}
+
+.timeline-toolbar button {
+  height: 26px;
+  min-height: 26px;
+  font-size: 9px;
+  font-weight: 700;
+  padding-inline: 7px;
+}
+
+.timeline-toolbar output {
+  width: 105px;
+  color: #eef3f5;
+  font:
+    11px 'Cascadia Mono',
+    Consolas,
+    monospace;
+  text-align: right;
+}
+
+.toolbar-divider {
+  width: 1px;
+  height: 21px;
+  margin: 0 2px;
+  background: var(--line);
+}
+
+.zoom-control {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--muted);
+  font-size: 8px;
+}
+
+.zoom-control input {
+  width: 78px;
+  height: 18px;
+  padding: 0;
+}
+
+.timeline-events {
+  min-width: 0;
+  min-height: 0;
+  grid-area: events;
+  border-right: 1px solid var(--line);
+  overflow: auto;
+  background: #151a1f;
+}
+
+.compact-pane-title {
+  height: 27px;
+  border-bottom: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 8px;
+  font-weight: 800;
+  letter-spacing: 0.09em;
+  line-height: 27px;
+  padding: 0 7px;
+}
+
+.timeline-events > div > strong {
+  display: block;
+  height: 24px;
+  overflow: hidden;
+  border-bottom: 1px solid var(--line-soft);
+  box-shadow: inset 3px 0 var(--group-color);
+  color: #aab4bc;
+  font-size: 9px;
+  line-height: 24px;
+  padding: 0 8px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.timeline-events button {
+  display: grid;
+  width: 100%;
+  height: 37px;
+  grid-template-rows: 17px 12px;
+  border: 0;
+  border-bottom: 1px solid var(--line-soft);
+  border-radius: 0;
+  background: transparent;
+  padding: 4px 8px;
+  text-align: left;
+}
+
+.timeline-events button.selected {
+  box-shadow: inset 3px 0 var(--accent);
+  background: var(--selection);
+}
+
+.timeline-events button span,
+.timeline-events button small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.timeline-events button span {
+  font-size: 10px;
+}
+
+.timeline-events button small {
+  color: var(--muted);
+  font:
+    8px 'Cascadia Mono',
+    Consolas,
+    monospace;
+}
+
+.timeline-editor {
+  display: grid;
+  min-width: 0;
+  min-height: 0;
+  grid-area: editor;
+  grid-template-rows: 31px minmax(0, 1fr);
+  overflow: hidden;
+}
+
+.timeline-event-heading {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  border-bottom: 1px solid var(--line);
+  background: #171c21;
+  padding: 0 7px;
+}
+
+.timeline-event-heading strong {
+  margin-right: auto;
+  font-size: 11px;
+}
+
+.timeline-event-heading span {
+  color: var(--muted);
+  font:
+    8px 'Cascadia Mono',
+    Consolas,
+    monospace;
+  white-space: nowrap;
+}
+
+.timeline-scroll {
+  min-height: 0;
+  overflow: auto;
+  contain: strict;
+}
+
+.timeline-surface {
+  position: relative;
+  min-width: 100%;
+  min-height: 100%;
+  background: #101419;
+}
+
+.timeline-ruler {
+  position: sticky;
+  z-index: 5;
+  top: 0;
+  display: block;
+  width: calc(100% - 166px);
+  height: 27px;
+  min-height: 27px;
+  margin-left: 166px;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  border-radius: 0;
+  background: repeating-linear-gradient(90deg, #39434b 0 1px, transparent 1px 2.5%), #171c21;
+  padding: 0;
+}
+
+.timeline-ruler span {
+  position: absolute;
+  top: 4px;
+  transform: translateX(3px);
+  color: #8c98a1;
+  font:
+    7px 'Cascadia Mono',
+    Consolas,
+    monospace;
+  pointer-events: none;
+}
+
+.timeline-track {
+  display: grid;
+  height: 58px;
+  grid-template-columns: 166px minmax(320px, 1fr);
+  border-bottom: 1px solid var(--line);
+}
+
+.timeline-track.track-tempo {
+  height: 43px;
+}
+
+.timeline-track > header {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 20px 16px;
+  grid-template-rows: 15px 20px;
+  border-right: 1px solid var(--line);
+  background: #171c21;
+  padding: 5px 6px;
+}
+
+.timeline-track > header span {
+  grid-column: 1 / -1;
+  color: var(--muted);
+  font-size: 7px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+}
+
+.timeline-track > header strong {
+  overflow: hidden;
+  align-self: center;
+  font-size: 10px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.timeline-track > header b {
+  align-self: center;
+  color: var(--muted);
+  font-size: 7px;
+  text-align: center;
+}
+
+.timeline-lane {
+  position: relative;
+  overflow: hidden;
+  background:
+    repeating-linear-gradient(90deg, #202830 0 1px, transparent 1px 2.5%),
+    repeating-linear-gradient(90deg, #2b343d 0 1px, transparent 1px 10%), #11161b;
+}
+
+.track-video .timeline-lane {
+  background-color: #121921;
+}
+
+.track-audio .timeline-lane {
+  background-color: #111b19;
+}
+
+.tempo-region,
+.media-clip {
+  position: absolute;
+  overflow: hidden;
+  inset-block: 4px;
+}
+
+.tempo-region {
+  border: 1px solid #8b6930;
+  background: #4c3b20;
+  padding: 3px 5px;
+}
+
+.tempo-region strong,
+.tempo-region span {
+  display: block;
+  overflow: hidden;
+  font-size: 8px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tempo-region span {
+  color: #d1b77e;
+  font-size: 7px;
+}
+
+.media-clip {
+  display: block;
+  min-width: 12px;
+  height: auto;
+  min-height: 0;
+  border-color: #426679;
+  border-radius: 1px;
+  background:
+    linear-gradient(90deg, rgb(255 255 255 / 7%) 1px, transparent 1px),
+    linear-gradient(#244456, #1b3442);
+  background-size:
+    12px 100%,
+    auto;
+  cursor: grab;
+  padding: 5px 7px;
+  text-align: left;
+}
+
+.track-audio .media-clip {
+  border-color: #397263;
+  background:
+    linear-gradient(90deg, transparent 0 2px, rgb(91 210 175 / 20%) 2px 3px, transparent 3px 7px),
+    linear-gradient(#21493f, #17352f);
+  background-size:
+    10px 100%,
+    auto;
+}
+
+.media-clip.selected {
+  border-color: var(--accent-strong);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+
+.media-clip strong,
+.media-clip span {
+  display: block;
+  overflow: hidden;
+  pointer-events: none;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.media-clip strong {
+  color: #eef7f8;
+  font-size: 8px;
+}
+
+.media-clip span {
+  margin-top: 3px;
+  color: #a8c4ca;
+  font:
+    7px 'Cascadia Mono',
+    Consolas,
+    monospace;
+}
+
+.clip-handle {
+  position: absolute;
+  z-index: 2;
+  width: 5px;
+  background: rgb(255 255 255 / 18%);
+  cursor: ew-resize;
+  inset-block: 0;
+}
+
+.handle-start {
+  left: 0;
+}
+
+.handle-end {
+  right: 0;
+}
+
+.timeline-playhead-axis {
+  position: absolute;
+  z-index: 6;
+  pointer-events: none;
+  inset: 0 0 0 166px;
+}
+
+.timeline-playhead {
+  position: absolute;
+  width: 1px;
+  will-change: transform;
+  background: var(--warning);
+  pointer-events: none;
+  inset: 0 auto 0 0;
+}
+
+.timeline-playhead > span {
+  position: sticky;
+  top: 0;
+  display: block;
+  width: 7px;
+  height: 7px;
+  transform: translateX(-3px);
+  background: var(--warning);
+  clip-path: polygon(0 0, 100% 0, 50% 100%);
+}
+
+.timeline-inspector {
+  min-width: 0;
+  min-height: 0;
+  grid-area: inspector;
+  border-left: 1px solid var(--line);
+  overflow: auto;
+  background: #171c21;
+}
+
+.dialog-backdrop {
+  position: fixed;
+  z-index: 100;
+  display: grid;
+  background: rgb(3 5 7 / 72%);
+  inset: 0;
+  place-items: center;
+}
+
+.audio-setup-dialog {
+  display: grid;
+  width: min(940px, calc(100vw - 24px));
+  max-height: calc(100vh - 24px);
+  grid-template-rows: 48px minmax(0, 1fr) 42px;
+  border: 1px solid #51606b;
+  box-shadow: 0 18px 70px rgb(0 0 0 / 55%);
+  background: #11161b;
+}
+
+.audio-setup-dialog > header,
+.audio-setup-dialog > footer {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  border-bottom: 1px solid var(--line);
+  background: #1a2026;
+  padding: 6px 8px;
+}
+
+.audio-setup-dialog > header > div {
+  display: grid;
+  margin-right: auto;
+}
+
+.audio-setup-dialog > header span {
+  color: var(--muted);
+  font-size: 7px;
+  font-weight: 800;
+  letter-spacing: 0.1em;
+}
+
+.audio-setup-dialog > header strong {
+  font-size: 14px;
+}
+
+.audio-setup-dialog > header b {
+  font-size: 8px;
+}
+
+.audio-setup-dialog > header button {
+  width: 28px;
+  height: 28px;
+  font-size: 18px;
+}
+
+.audio-setup-body {
+  display: grid;
+  min-height: 0;
+  grid-template-columns: minmax(280px, 0.9fr) minmax(310px, 1.25fr) 220px;
+  overflow: auto;
+}
+
+.audio-setup-body > section {
+  min-width: 0;
+  border-right: 1px solid var(--line);
+  padding-bottom: 8px;
+}
+
+.audio-device-config > label,
+.audio-config-row label {
+  display: grid;
+  gap: 3px;
+  color: var(--muted);
+  font-size: 7px;
+  font-weight: 800;
+  letter-spacing: 0.07em;
+  padding: 5px 8px 0;
+}
+
+.audio-device-config select {
+  width: 100%;
+}
+
+.audio-config-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+}
+
+.audio-profile-summary,
+.audio-live-telemetry dl {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 4px 7px;
+  margin: 8px;
+  border-top: 1px solid var(--line-soft);
+  padding-top: 7px;
+}
+
+.audio-profile-summary dt,
+.audio-live-telemetry dt {
+  color: var(--muted);
+  font-size: 7px;
+}
+
+.audio-profile-summary dd,
+.audio-live-telemetry dd {
+  overflow: hidden;
+  margin: 0;
+  font:
+    8px 'Cascadia Mono',
+    Consolas,
+    monospace;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.audio-setup-note,
+.audio-device-config > output,
+.audio-live-telemetry > output {
+  display: block;
+  margin: 8px;
+  color: #b8c2c9;
+  font-size: 8px;
+  line-height: 1.45;
+}
+
+.audio-channel-test {
+  overflow: auto;
+}
+
+.audio-channel-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(58px, 1fr));
+  gap: 4px;
+  padding: 7px;
+}
+
+.audio-channel-grid button {
+  display: grid;
+  height: 112px;
+  grid-template-rows: 16px minmax(0, 1fr) 15px;
+  padding: 4px;
+}
+
+.audio-channel-grid button > span,
+.audio-channel-grid button > small {
+  overflow: hidden;
+  font-size: 7px;
+  text-align: center;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.audio-channel-grid button > i {
+  position: relative;
+  display: block;
+  width: 10px;
+  height: 68px;
+  align-self: center;
+  justify-self: center;
+  overflow: hidden;
+  border: 1px solid #354049;
+  background: #080b0d;
+}
+
+.audio-channel-grid button > i > b {
+  position: absolute;
+  width: 100%;
+  background: linear-gradient(#dfad42, #48a77e);
+  inset: auto 0 0;
+}
+
+.audio-channel-test > .danger-button {
+  margin: 0 7px;
+}
+
+.audio-live-telemetry {
+  border-right: 0 !important;
+}
+
+.audio-setup-dialog > footer {
+  border-top: 1px solid var(--line);
+  border-bottom: 0;
+}
+
+.audio-setup-dialog > footer > span:first-child {
+  color: var(--muted);
+  font-size: 8px;
+}
+
+@media (max-width: 760px) {
+  .audio-setup-body {
+    grid-template-columns: 1fr;
+  }
+
+  .audio-setup-body > section {
+    border-right: 0;
+    border-bottom: 1px solid var(--line);
+  }
+}
+
+.video-preview {
+  position: relative;
+  display: grid;
+  height: 141px;
+  place-items: center;
+  overflow: hidden;
+  border-bottom: 1px solid var(--line);
+  background:
+    linear-gradient(45deg, #151a1e 25%, transparent 25% 75%, #151a1e 75%),
+    linear-gradient(45deg, #151a1e 25%, #0d1013 25% 75%, #151a1e 75%);
+  background-position:
+    0 0,
+    6px 6px;
+  background-size: 12px 12px;
+}
+
+.video-preview video {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.video-preview > div {
+  color: var(--muted);
+  font-size: 9px;
+  text-align: center;
+}
+
+.video-preview > div strong,
+.video-preview > div span {
+  display: block;
+  margin: 3px;
+}
+
+.preview-badge {
+  position: absolute;
+  border: 1px solid #59636c;
+  background: rgb(12 15 18 / 80%);
+  color: #a8b2ba;
+  font-size: 7px;
+  padding: 2px 4px;
+  inset: 5px 5px auto auto;
+}
+
+.clip-inspector {
+  display: grid;
+  grid-template-columns: 82px minmax(0, 1fr);
+  align-items: center;
+  gap: 4px;
+  padding: 7px;
+}
+
+.clip-inspector > strong,
+.clip-inspector > span {
+  grid-column: 1 / -1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.clip-inspector > strong {
+  font-size: 11px;
+}
+
+.clip-inspector > span {
+  margin-bottom: 4px;
+  color: var(--muted);
+  font-size: 8px;
+}
+
+.clip-inspector label {
+  display: contents;
+  color: var(--muted);
+  font-size: 8px;
+}
+
+.clip-inspector input {
+  width: 100%;
+  height: 23px;
+  font:
+    9px 'Cascadia Mono',
+    Consolas,
+    monospace;
+}
+
+.clip-inspector select {
+  width: 100%;
+  height: 23px;
+  font-size: 9px;
+}
+
+.clip-inspector button {
+  grid-column: 1 / -1;
+  margin-top: 4px;
+}
+
+.timeline-no-selection {
+  color: var(--muted);
+  font-size: 9px;
+  line-height: 1.5;
+  padding: 9px;
+}
+
+.danger-button {
+  border-color: #6c3339;
+  background: #3a2024;
+  color: #f2a4ac;
+}
+
 .playback-empty {
   display: grid;
   height: 100%;
@@ -436,9 +1165,85 @@ kbd {
   display: grid;
   min-width: 0;
   min-height: 0;
-  grid-template-rows: minmax(0, 1fr) 25px;
+  grid-template-rows: minmax(112px, 1.2fr) minmax(91px, 0.8fr) 25px;
   overflow: hidden;
   background: #11161a;
+}
+
+.video-monitor {
+  display: grid;
+  min-height: 0;
+  grid-template-rows: 28px minmax(0, 1fr) auto;
+  border-bottom: 1px solid var(--line);
+  overflow: hidden;
+}
+
+.video-monitor > div {
+  display: grid;
+  min-width: 0;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 5px;
+  border-bottom: 1px solid var(--line-soft);
+  padding: 3px 6px;
+}
+
+.video-monitor > div span,
+.video-monitor > div b {
+  font-size: 7px;
+  font-weight: 800;
+  letter-spacing: 0.07em;
+}
+
+.video-monitor > div span {
+  color: var(--muted);
+}
+
+.video-monitor > div strong {
+  overflow: hidden;
+  font-size: 8px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.video-monitor dl {
+  display: grid;
+  min-width: 0;
+  grid-template-columns: 74px minmax(0, 1fr);
+  align-content: start;
+  margin: 0;
+  padding: 3px 5px;
+  font-size: 7px;
+}
+
+.video-monitor dt,
+.video-monitor dd {
+  min-width: 0;
+  margin: 0;
+  border-bottom: 1px solid var(--line-soft);
+  line-height: 15px;
+}
+
+.video-monitor dt {
+  color: var(--muted);
+}
+
+.video-monitor dd {
+  overflow: hidden;
+  font-family: 'Cascadia Mono', Consolas, monospace;
+  text-align: right;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.video-monitor > output {
+  overflow: hidden;
+  background: #321d21;
+  color: #ffb5bb;
+  font-size: 7px;
+  padding: 2px 5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .audio-monitor {
@@ -564,7 +1369,7 @@ kbd {
 
 .simulated-output-strip {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(2, 1fr);
 }
 
 .simulated-output-strip > div {

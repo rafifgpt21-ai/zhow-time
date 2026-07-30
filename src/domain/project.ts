@@ -61,6 +61,44 @@ export interface ProjectTrack {
     clips: TempoClip[];
   };
   gridPolicy?: GridPolicy;
+  clips?: MediaClip[];
+  video?: VideoTrackSettings;
+}
+
+export interface MediaClip {
+  id: string;
+  assetId: string;
+  startTick: string;
+  durationTick: string;
+  sourceInTick: string;
+  playbackRate: number;
+  fadeInTick: string;
+  fadeOutTick: string;
+}
+
+export interface VideoTrackSettings {
+  opacity: number;
+  blendMode: 'normal' | 'add' | 'multiply' | 'screen';
+  outputId?: string;
+  transform: {
+    positionX: number;
+    positionY: number;
+    scaleX: number;
+    scaleY: number;
+    rotationDegrees: number;
+    crop: {
+      left: number;
+      top: number;
+      right: number;
+      bottom: number;
+    };
+    cornerPin: [
+      { x: number; y: number },
+      { x: number; y: number },
+      { x: number; y: number },
+      { x: number; y: number },
+    ];
+  };
 }
 
 export interface TempoClip {
@@ -256,6 +294,8 @@ export function validateProject(value: unknown): ValidationIssue[] {
             !track.tempo ||
             track.audio ||
             track.gridPolicy ||
+            track.video ||
+            (track.clips?.length ?? 0) > 0 ||
             track.enabled !== undefined ||
             track.muted !== undefined
           ) {
@@ -300,6 +340,58 @@ export function validateProject(value: unknown): ValidationIssue[] {
             });
           }
         }
+        if (track.video && track.type !== 'video') {
+          issues.push({
+            path: `${trackPath}/video`,
+            message: 'Video composition settings are valid only on video tracks',
+          });
+        }
+        if (track.video && !isConvexQuad(track.video.transform.cornerPin)) {
+          issues.push({
+            path: `${trackPath}/video/transform/cornerPin`,
+            message: 'Corner pin must form a convex, non-self-intersecting quad',
+          });
+        }
+        if ((track.clips?.length ?? 0) > 0 && !['audio', 'video'].includes(track.type)) {
+          issues.push({
+            path: `${trackPath}/clips`,
+            message: 'Media clips are valid only on audio and video tracks',
+          });
+        }
+        let previousClipEnd: bigint | null = null;
+        track.clips?.forEach((clip, clipIndex) => {
+          const clipPath = `${trackPath}/clips/${clipIndex}`;
+          addUniqueId(ids, clip.id, `${clipPath}/id`, issues);
+          const start = BigInt(clip.startTick);
+          const duration = BigInt(clip.durationTick);
+          const end = start + duration;
+          const asset = project.assets.find((candidate) => candidate.id === clip.assetId);
+          const assetMatches =
+            asset &&
+            ((track.type === 'audio' && asset.kind === 'audio') ||
+              (track.type === 'video' && asset.kind === 'video'));
+          if (
+            start < 0n ||
+            duration <= 0n ||
+            end > BigInt(event.durationTick) ||
+            BigInt(clip.sourceInTick) < 0n ||
+            BigInt(clip.fadeInTick) < 0n ||
+            BigInt(clip.fadeOutTick) < 0n ||
+            BigInt(clip.fadeInTick) > duration ||
+            BigInt(clip.fadeOutTick) > duration ||
+            (previousClipEnd !== null && start < previousClipEnd) ||
+            !Number.isFinite(clip.playbackRate) ||
+            clip.playbackRate < 0.05 ||
+            clip.playbackRate > 8 ||
+            !assetMatches
+          ) {
+            issues.push({
+              path: clipPath,
+              message: 'Media Clip must be bounded, ordered, non-overlapping, and type-matched',
+            });
+          }
+          previousClipEnd = end;
+        });
         if (
           track.gridPolicy &&
           (track.gridPolicy.editSnap ||
@@ -415,6 +507,11 @@ export function createPhaseTwoDemoShow(project: ZhowProject): ZhowProject {
               : {}),
           }
         : {}),
+      ...(type === 'video'
+        ? {
+            video: createDefaultVideoSettings(),
+          }
+        : {}),
     }));
     if (!hasTempoRegions) return content;
     const tempoTrack: ProjectTrack = {
@@ -490,6 +587,27 @@ export function createPhaseTwoDemoShow(project: ZhowProject): ZhowProject {
       },
     ],
   });
+}
+
+export function createDefaultVideoSettings(): VideoTrackSettings {
+  return {
+    opacity: 1,
+    blendMode: 'normal',
+    transform: {
+      positionX: 0,
+      positionY: 0,
+      scaleX: 1,
+      scaleY: 1,
+      rotationDegrees: 0,
+      crop: { left: 0, top: 0, right: 0, bottom: 0 },
+      cornerPin: [
+        { x: 0, y: 0 },
+        { x: 1, y: 0 },
+        { x: 1, y: 1 },
+        { x: 0, y: 1 },
+      ],
+    },
+  };
 }
 
 export function missingAssets(project: ZhowProject): ProjectAsset[] {
@@ -596,4 +714,18 @@ function absBigInt(value: bigint): bigint {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isConvexQuad(points: VideoTrackSettings['transform']['cornerPin']): boolean {
+  let sign = 0;
+  for (let index = 0; index < 4; index += 1) {
+    const a = points[index];
+    const b = points[(index + 1) % 4];
+    const c = points[(index + 2) % 4];
+    const cross = (b.x - a.x) * (c.y - b.y) - (b.y - a.y) * (c.x - b.x);
+    if (!Number.isFinite(cross) || Math.abs(cross) < Number.EPSILON) return false;
+    if (sign === 0) sign = Math.sign(cross);
+    else if (Math.sign(cross) !== sign) return false;
+  }
+  return true;
 }

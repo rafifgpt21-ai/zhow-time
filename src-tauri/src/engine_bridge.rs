@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use tauri::ipc::Channel;
-use tokio::sync::{broadcast, watch};
+use tokio::sync::broadcast;
 use tokio::time::{MissedTickBehavior, interval, sleep};
 use tracing::warn;
 use uuid::Uuid;
@@ -13,8 +13,9 @@ use zhow_domain::ZhowProject;
 use zhow_protocol::v1::Envelope;
 use zhow_protocol::v1::envelope::Payload;
 use zhow_protocol::v1::{
-    AudioStatus, EngineSnapshot, Heartbeat, Hello, LoadShowPlan, PlaybackAction, PlaybackCommand,
-    PlaybackCommandResult,
+    AudioConfigurationResult, AudioDeviceInventory, AudioDeviceInventoryRequest, AudioProfile,
+    AudioStatus, AudioTestTone, AudioTestToneResult, ConfigureAudio, EngineSnapshot, Heartbeat,
+    Hello, LoadShowPlan, PlaybackAction, PlaybackCommand, PlaybackCommandResult, VideoStatus,
 };
 use zhow_protocol::{PROTOCOL_VERSION, envelope, read_envelope, write_envelope};
 
@@ -22,30 +23,37 @@ use zhow_protocol::{PROTOCOL_VERSION, envelope, read_envelope, write_envelope};
 pub struct EngineBridge {
     pipe_name: String,
     authentication_token: String,
-    updates: watch::Sender<EngineEvent>,
+    updates: broadcast::Sender<EngineEvent>,
+    latest_update: Mutex<EngineEvent>,
     outgoing: broadcast::Sender<Envelope>,
     latest_plan: Mutex<Option<Envelope>>,
 }
 
 impl EngineBridge {
     pub fn new() -> Self {
-        let (updates, _) = watch::channel(EngineEvent::Connection {
+        let initial_update = EngineEvent::Connection {
             status: ConnectionStatus::Connecting,
             message: "Starting native playback engine".into(),
-        });
+        };
+        let (updates, _) = broadcast::channel(256);
         let (outgoing, _) = broadcast::channel(128);
 
         Self {
             pipe_name: format!(r"\\.\pipe\zhow-time-engine-{}", std::process::id()),
             authentication_token: Uuid::new_v4().to_string(),
             updates,
+            latest_update: Mutex::new(initial_update),
             outgoing,
             latest_plan: Mutex::new(None),
         }
     }
 
     fn publish(&self, event: EngineEvent) {
-        self.updates.send_replace(event);
+        *self
+            .latest_update
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = event.clone();
+        let _ = self.updates.send(event);
     }
 }
 
@@ -61,6 +69,15 @@ pub enum EngineEvent {
     },
     CommandResult {
         result: PlaybackCommandResultDto,
+    },
+    AudioInventory {
+        inventory: AudioDeviceInventoryDto,
+    },
+    AudioConfigurationResult {
+        result: AudioConfigurationResultDto,
+    },
+    AudioTestToneResult {
+        result: AudioTestToneResultDto,
     },
 }
 
@@ -95,6 +112,7 @@ pub struct EngineSnapshotDto {
     last_command_sequence: String,
     last_command_id: String,
     audio: Option<AudioStatusDto>,
+    video: Option<VideoStatusDto>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -119,6 +137,98 @@ pub struct AudioStatusDto {
     media_ready: u32,
     media_faults: u32,
     fault: String,
+    profile_backend: String,
+    profile_device_id: String,
+    monitoring: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AudioStreamOptionDto {
+    channels: u32,
+    sample_format: String,
+    minimum_sample_rate: u32,
+    maximum_sample_rate: u32,
+    minimum_buffer_frames: u32,
+    maximum_buffer_frames: u32,
+    is_default: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AudioDeviceDescriptorDto {
+    id: String,
+    backend: String,
+    native_id: String,
+    name: String,
+    is_default: bool,
+    default_sample_rate: u32,
+    default_channels: u32,
+    default_sample_format: String,
+    stream_options: Vec<AudioStreamOptionDto>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AudioDeviceInventoryDto {
+    request_id: String,
+    devices: Vec<AudioDeviceDescriptorDto>,
+    asio_compiled: bool,
+    error: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AudioProfileDto {
+    backend: String,
+    device_id: String,
+    sample_rate: u32,
+    channels: u32,
+    sample_format: String,
+    buffer_frames: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AudioConfigurationResultDto {
+    request_id: String,
+    accepted: bool,
+    message: String,
+    active_profile: Option<AudioProfileDto>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AudioTestToneResultDto {
+    request_id: String,
+    accepted: bool,
+    message: String,
+    channel: u32,
+    playing: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VideoStatusDto {
+    backend: String,
+    decoder_available: bool,
+    output_online: bool,
+    output_name: String,
+    playing: bool,
+    pre_roll_ready: bool,
+    queued_frames: String,
+    presented_frames: String,
+    dropped_frames: String,
+    late_frames: String,
+    decode_errors: String,
+    media_ready: u32,
+    media_faults: u32,
+    preview_frame_number: String,
+    preview_pts_tick: String,
+    preview_width: u32,
+    preview_height: u32,
+    fault: String,
+    gpu_upload_errors: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -158,14 +268,23 @@ pub fn subscribe_engine(
     on_event: Channel<EngineEvent>,
 ) -> Result<(), String> {
     let mut updates = state.updates.subscribe();
-    on_event
-        .send(updates.borrow().clone())
-        .map_err(|error| error.to_string())?;
+    let latest = state
+        .latest_update
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    on_event.send(latest).map_err(|error| error.to_string())?;
 
     tauri::async_runtime::spawn(async move {
-        while updates.changed().await.is_ok() {
-            if on_event.send(updates.borrow_and_update().clone()).is_err() {
-                break;
+        loop {
+            match updates.recv().await {
+                Ok(event) => {
+                    if on_event.send(event).is_err() {
+                        break;
+                    }
+                }
+                Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(broadcast::error::RecvError::Closed) => break,
             }
         }
     });
@@ -220,6 +339,61 @@ pub fn send_playback_command(
         event_id: command.event_id.unwrap_or_default(),
         mode: command.mode.unwrap_or_default(),
         armed: command.armed.unwrap_or(false),
+    }));
+    state
+        .outgoing
+        .send(message)
+        .map(|_| ())
+        .map_err(|_| "native engine is not connected".into())
+}
+
+#[tauri::command]
+pub fn request_audio_devices(
+    state: tauri::State<'_, Arc<EngineBridge>>,
+    request_id: String,
+    refresh: bool,
+) -> Result<(), String> {
+    let message = envelope(Payload::AudioDeviceInventoryRequest(
+        AudioDeviceInventoryRequest {
+            request_id,
+            refresh,
+        },
+    ));
+    state
+        .outgoing
+        .send(message)
+        .map(|_| ())
+        .map_err(|_| "native engine is not connected".into())
+}
+
+#[tauri::command]
+pub fn configure_audio(
+    state: tauri::State<'_, Arc<EngineBridge>>,
+    request_id: String,
+    profile: AudioProfileDto,
+) -> Result<(), String> {
+    let message = envelope(Payload::ConfigureAudio(ConfigureAudio {
+        request_id,
+        profile: Some(profile.into()),
+    }));
+    state
+        .outgoing
+        .send(message)
+        .map(|_| ())
+        .map_err(|_| "native engine is not connected".into())
+}
+
+#[tauri::command]
+pub fn send_audio_test_tone(
+    state: tauri::State<'_, Arc<EngineBridge>>,
+    request_id: String,
+    channel: u32,
+    stop: bool,
+) -> Result<(), String> {
+    let message = envelope(Payload::AudioTestTone(AudioTestTone {
+        request_id,
+        stop,
+        channel,
     }));
     state
         .outgoing
@@ -314,7 +488,6 @@ async fn connect_and_stream(
     if let Some(plan) = latest_plan {
         write_envelope(&mut writer, &plan).await?;
     }
-
     let mut heartbeat_timer = interval(Duration::from_secs(1));
     heartbeat_timer.set_missed_tick_behavior(MissedTickBehavior::Skip);
 
@@ -336,6 +509,21 @@ async fn connect_and_stream(
                     }
                     Some(Payload::PlaybackCommandResult(result)) => {
                         bridge.publish(EngineEvent::CommandResult {
+                            result: result.into(),
+                        });
+                    }
+                    Some(Payload::AudioDeviceInventory(inventory)) => {
+                        bridge.publish(EngineEvent::AudioInventory {
+                            inventory: inventory.into(),
+                        });
+                    }
+                    Some(Payload::AudioConfigurationResult(result)) => {
+                        bridge.publish(EngineEvent::AudioConfigurationResult {
+                            result: result.into(),
+                        });
+                    }
+                    Some(Payload::AudioTestToneResult(result)) => {
+                        bridge.publish(EngineEvent::AudioTestToneResult {
                             result: result.into(),
                         });
                     }
@@ -446,6 +634,33 @@ impl From<EngineSnapshot> for EngineSnapshotDto {
             last_command_sequence: snapshot.last_command_sequence.to_string(),
             last_command_id: snapshot.last_command_id,
             audio: snapshot.audio.map(Into::into),
+            video: snapshot.video.map(Into::into),
+        }
+    }
+}
+
+impl From<VideoStatus> for VideoStatusDto {
+    fn from(status: VideoStatus) -> Self {
+        Self {
+            backend: status.backend,
+            decoder_available: status.decoder_available,
+            output_online: status.output_online,
+            output_name: status.output_name,
+            playing: status.playing,
+            pre_roll_ready: status.pre_roll_ready,
+            queued_frames: status.queued_frames.to_string(),
+            presented_frames: status.presented_frames.to_string(),
+            dropped_frames: status.dropped_frames.to_string(),
+            late_frames: status.late_frames.to_string(),
+            decode_errors: status.decode_errors.to_string(),
+            media_ready: status.media_ready,
+            media_faults: status.media_faults,
+            preview_frame_number: status.preview_frame_number.to_string(),
+            preview_pts_tick: status.preview_pts_tick.to_string(),
+            preview_width: status.preview_width,
+            preview_height: status.preview_height,
+            fault: status.fault,
+            gpu_upload_errors: status.gpu_upload_errors.to_string(),
         }
     }
 }
@@ -472,6 +687,95 @@ impl From<AudioStatus> for AudioStatusDto {
             media_ready: status.media_ready,
             media_faults: status.media_faults,
             fault: status.fault,
+            profile_backend: status.profile_backend,
+            profile_device_id: status.profile_device_id,
+            monitoring: status.monitoring,
+        }
+    }
+}
+
+impl From<AudioDeviceInventory> for AudioDeviceInventoryDto {
+    fn from(inventory: AudioDeviceInventory) -> Self {
+        Self {
+            request_id: inventory.request_id,
+            devices: inventory
+                .devices
+                .into_iter()
+                .map(|device| AudioDeviceDescriptorDto {
+                    id: device.id,
+                    backend: device.backend,
+                    native_id: device.native_id,
+                    name: device.name,
+                    is_default: device.is_default,
+                    default_sample_rate: device.default_sample_rate,
+                    default_channels: device.default_channels,
+                    default_sample_format: device.default_sample_format,
+                    stream_options: device
+                        .stream_options
+                        .into_iter()
+                        .map(|option| AudioStreamOptionDto {
+                            channels: option.channels,
+                            sample_format: option.sample_format,
+                            minimum_sample_rate: option.minimum_sample_rate,
+                            maximum_sample_rate: option.maximum_sample_rate,
+                            minimum_buffer_frames: option.minimum_buffer_frames,
+                            maximum_buffer_frames: option.maximum_buffer_frames,
+                            is_default: option.is_default,
+                        })
+                        .collect(),
+                })
+                .collect(),
+            asio_compiled: inventory.asio_compiled,
+            error: inventory.error,
+        }
+    }
+}
+
+impl From<AudioProfileDto> for AudioProfile {
+    fn from(profile: AudioProfileDto) -> Self {
+        Self {
+            backend: profile.backend,
+            device_id: profile.device_id,
+            sample_rate: profile.sample_rate,
+            channels: profile.channels,
+            sample_format: profile.sample_format,
+            buffer_frames: profile.buffer_frames,
+        }
+    }
+}
+
+impl From<AudioProfile> for AudioProfileDto {
+    fn from(profile: AudioProfile) -> Self {
+        Self {
+            backend: profile.backend,
+            device_id: profile.device_id,
+            sample_rate: profile.sample_rate,
+            channels: profile.channels,
+            sample_format: profile.sample_format,
+            buffer_frames: profile.buffer_frames,
+        }
+    }
+}
+
+impl From<AudioConfigurationResult> for AudioConfigurationResultDto {
+    fn from(result: AudioConfigurationResult) -> Self {
+        Self {
+            request_id: result.request_id,
+            accepted: result.accepted,
+            message: result.message,
+            active_profile: result.active_profile.map(Into::into),
+        }
+    }
+}
+
+impl From<AudioTestToneResult> for AudioTestToneResultDto {
+    fn from(result: AudioTestToneResult) -> Self {
+        Self {
+            request_id: result.request_id,
+            accepted: result.accepted,
+            message: result.message,
+            channel: result.channel,
+            playing: result.playing,
         }
     }
 }

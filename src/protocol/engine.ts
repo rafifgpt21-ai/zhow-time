@@ -3,6 +3,7 @@ export const PROJECT_TICKS_PER_SECOND = 70_560_000n;
 export type EngineConnection = 'connecting' | 'connected' | 'degraded' | 'disconnected';
 export type PlaybackMode = 'edit' | 'rehearsal' | 'live';
 export type TransportState = 'stopped' | 'playing' | 'paused' | 'waiting';
+export type AudioBackend = 'wasapi' | 'asio';
 
 export interface DeviceStatus {
   id: string;
@@ -32,6 +33,84 @@ export interface AudioStatus {
   mediaReady: number;
   mediaFaults: number;
   fault: string;
+  profileBackend: string;
+  profileDeviceId: string;
+  monitoring: boolean;
+}
+
+export interface AudioStreamOption {
+  channels: number;
+  sampleFormat: string;
+  minimumSampleRate: number;
+  maximumSampleRate: number;
+  minimumBufferFrames: number;
+  maximumBufferFrames: number;
+  isDefault: boolean;
+}
+
+export interface AudioDeviceDescriptor {
+  id: string;
+  backend: string;
+  nativeId: string;
+  name: string;
+  isDefault: boolean;
+  defaultSampleRate: number;
+  defaultChannels: number;
+  defaultSampleFormat: string;
+  streamOptions: AudioStreamOption[];
+}
+
+export interface AudioDeviceInventory {
+  requestId: string;
+  devices: AudioDeviceDescriptor[];
+  asioCompiled: boolean;
+  error: string;
+}
+
+export interface AudioProfile {
+  backend: AudioBackend;
+  deviceId: string;
+  sampleRate: number;
+  channels: number;
+  sampleFormat: string;
+  bufferFrames: number | null;
+}
+
+export interface AudioConfigurationResult {
+  requestId: string;
+  accepted: boolean;
+  message: string;
+  activeProfile: AudioProfile | null;
+}
+
+export interface AudioTestToneResult {
+  requestId: string;
+  accepted: boolean;
+  message: string;
+  channel: number;
+  playing: boolean;
+}
+
+export interface VideoStatus {
+  backend: string;
+  decoderAvailable: boolean;
+  outputOnline: boolean;
+  outputName: string;
+  playing: boolean;
+  preRollReady: boolean;
+  queuedFrames: string;
+  presentedFrames: string;
+  droppedFrames: string;
+  lateFrames: string;
+  decodeErrors: string;
+  mediaReady: number;
+  mediaFaults: number;
+  previewFrameNumber: string;
+  previewPtsTick: string;
+  previewWidth: number;
+  previewHeight: number;
+  fault: string;
+  gpuUploadErrors: string;
 }
 
 export interface EngineSnapshot {
@@ -54,6 +133,7 @@ export interface EngineSnapshot {
   lastCommandSequence: string;
   lastCommandId: string;
   audio: AudioStatus | null;
+  video: VideoStatus | null;
 }
 
 export interface PlaybackCommandResult {
@@ -76,7 +156,10 @@ export interface PlaybackCommand {
 export type EngineEvent =
   | { type: 'connection'; status: EngineConnection; message: string }
   | { type: 'snapshot'; snapshot: EngineSnapshot }
-  | { type: 'commandResult'; result: PlaybackCommandResult };
+  | { type: 'commandResult'; result: PlaybackCommandResult }
+  | { type: 'audioInventory'; inventory: AudioDeviceInventory }
+  | { type: 'audioConfigurationResult'; result: AudioConfigurationResult }
+  | { type: 'audioTestToneResult'; result: AudioTestToneResult };
 
 export function formatTick(tick: string): string {
   const value = BigInt(tick);

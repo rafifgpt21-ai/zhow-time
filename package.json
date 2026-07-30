@@ -18,7 +18,9 @@
     "check": "pnpm lint && pnpm test && pnpm build && pnpm format:check",
     "tauri": "tauri",
     "tauri:dev": "cargo build -p zhow-engine && tauri dev",
-    "rust:check": "node scripts/rust-check.mjs"
+    "rust:check": "node scripts/rust-check.mjs",
+    "rust:check:asio": "node scripts/asio-check.mjs",
+    "video:setup": "node scripts/video-setup.mjs"
   },
   "dependencies": {
     "@tauri-apps/api": "2.11.1",

@@ -3,15 +3,19 @@ use std::path::{Path, PathBuf};
 
 use uuid::Uuid;
 use zhow_audio::{
-    AudioDeviceInfo, AudioError, AudioTelemetry, CpalAudioOutput, ReadAheadMessage,
-    ReadAheadStream, RoutingMatrix, enumerate_output_devices, probe_audio, resample_planar_linear,
-    spawn_read_ahead,
+    AudioDeviceInfo, AudioDeviceInventory, AudioError, AudioProfile, AudioTelemetry,
+    CpalAudioOutput, ReadAheadMessage, ReadAheadStream, RoutingMatrix, default_audio_profile,
+    enumerate_output_devices_detailed, probe_audio, resample_planar_linear, spawn_read_ahead,
 };
 use zhow_domain::{AssetKind, ZhowProject};
 use zhow_project::{AssetResolution, scan_assets};
 use zhow_protocol::v1::AudioStatus;
 
 const READ_AHEAD_MILLISECONDS: u64 = 750;
+const READ_AHEAD_LOW_WATER_MILLISECONDS: u64 = 500;
+const TEST_TONE_FREQUENCY_HZ: f64 = 1_000.0;
+const TEST_TONE_LEVEL: f32 = 0.1;
+const TEST_TONE_DURATION_SECONDS: u64 = 2;
 
 pub struct AudioClockStep {
     pub delta_tick: Option<i64>,
@@ -20,6 +24,8 @@ pub struct AudioClockStep {
 
 pub struct AudioController {
     output: Option<CpalAudioOutput>,
+    inventory: AudioDeviceInventory,
+    profile: Option<AudioProfile>,
     available_device: Option<AudioDeviceInfo>,
     previous_playing: bool,
     last_project_tick: i64,
@@ -29,6 +35,8 @@ pub struct AudioController {
     event_plans: HashMap<Uuid, Vec<AudioSourcePlan>>,
     prepared_event: Option<Uuid>,
     sources: Vec<ActiveSource>,
+    render_cursor_frame: u64,
+    test_tone: Option<TestToneState>,
 }
 
 #[derive(Clone)]
@@ -37,6 +45,22 @@ struct AudioSourcePlan {
     gain: f32,
     pan: f32,
     output_channels: Vec<u16>,
+    start_tick: i64,
+    duration_tick: i64,
+    source_in_tick: i64,
+    playback_rate: f32,
+    fade_in_tick: i64,
+    fade_out_tick: i64,
+}
+
+#[derive(Clone, Copy)]
+struct AudioClipTiming {
+    start_tick: i64,
+    duration_tick: i64,
+    source_in_tick: i64,
+    playback_rate: f32,
+    fade_in_tick: i64,
+    fade_out_tick: i64,
 }
 
 struct ActiveSource {
@@ -45,23 +69,52 @@ struct ActiveSource {
     routed: VecDeque<f32>,
     ended: bool,
     faulted: bool,
+    source_skip_frames: Option<u64>,
+}
+
+struct TestToneState {
+    channel: u16,
+    remaining_frames: u64,
+    phase: f64,
+    drain_until_sample_position: Option<u64>,
 }
 
 impl AudioController {
     pub fn new() -> Self {
-        let (available_device, fault) = match enumerate_output_devices() {
-            Ok(devices) => (
-                devices
-                    .iter()
-                    .find(|device| device.is_default)
-                    .or_else(|| devices.first())
-                    .cloned(),
-                String::new(),
-            ),
-            Err(error) => (None, error.to_string()),
-        };
+        let (inventory, profile, available_device, fault) =
+            match enumerate_output_devices_detailed() {
+                Ok(inventory) => {
+                    let profile = default_audio_profile(&inventory, 48_000);
+                    let available = profile.as_ref().and_then(|profile| {
+                        inventory
+                            .devices
+                            .iter()
+                            .find(|device| device.id == profile.device_id)
+                            .map(|device| AudioDeviceInfo {
+                                id: device.id.clone(),
+                                name: device.name.clone(),
+                                is_default: device.is_default,
+                                default_sample_rate: device.default_sample_rate,
+                                default_channels: device.default_channels,
+                                default_buffer_frames: 0,
+                            })
+                    });
+                    (inventory, profile, available, String::new())
+                }
+                Err(error) => (
+                    AudioDeviceInventory {
+                        devices: Vec::new(),
+                        asio_compiled: cfg!(feature = "asio"),
+                    },
+                    None,
+                    None,
+                    error.to_string(),
+                ),
+            };
         Self {
             output: None,
+            inventory,
+            profile,
             available_device,
             previous_playing: false,
             last_project_tick: 0,
@@ -71,15 +124,104 @@ impl AudioController {
             event_plans: HashMap::new(),
             prepared_event: None,
             sources: Vec::new(),
+            render_cursor_frame: 0,
+            test_tone: None,
+        }
+    }
+
+    pub fn refresh_inventory(&mut self) -> Result<AudioDeviceInventory, AudioError> {
+        self.inventory = enumerate_output_devices_detailed()?;
+        Ok(self.inventory.clone())
+    }
+
+    pub fn inventory(&self) -> AudioDeviceInventory {
+        self.inventory.clone()
+    }
+
+    pub fn profile(&self) -> Option<AudioProfile> {
+        self.profile.clone()
+    }
+
+    pub fn configure(&mut self, profile: AudioProfile) -> Result<(), AudioError> {
+        let queue_frames = profile.sample_rate.max(1) as usize;
+        let candidate = CpalAudioOutput::open_profile(&profile, queue_frames)?;
+        candidate.set_playing(false);
+        let telemetry = candidate.telemetry();
+        self.available_device = Some(AudioDeviceInfo {
+            id: profile.device_id.clone(),
+            name: telemetry.device_name,
+            is_default: self
+                .inventory
+                .devices
+                .iter()
+                .find(|device| device.id == profile.device_id)
+                .is_some_and(|device| device.is_default),
+            default_sample_rate: telemetry.sample_rate,
+            default_channels: telemetry.channels,
+            default_buffer_frames: telemetry.buffer_frames,
+        });
+        self.output = Some(candidate);
+        self.profile = Some(profile);
+        self.previous_playing = false;
+        self.last_project_tick = 0;
+        self.render_cursor_frame = 0;
+        self.test_tone = None;
+        self.fault.clear();
+        Ok(())
+    }
+
+    pub fn ensure_monitor_output(&mut self) -> Result<(), AudioError> {
+        if self.output.is_some() {
+            return Ok(());
+        }
+        let profile = self
+            .profile
+            .clone()
+            .ok_or_else(|| AudioError::Device("no audio output profile is configured".into()))?;
+        self.configure(profile)
+    }
+
+    pub fn start_test_tone(&mut self, channel: u16) -> Result<(), AudioError> {
+        self.ensure_monitor_output()?;
+        let telemetry = self
+            .output
+            .as_ref()
+            .map(CpalAudioOutput::telemetry)
+            .ok_or_else(|| AudioError::Device("audio output did not open".into()))?;
+        if channel == 0 || channel > telemetry.channels {
+            return Err(AudioError::Routing(format!(
+                "test channel {channel} is outside the device's {} channels",
+                telemetry.channels
+            )));
+        }
+        self.test_tone = Some(TestToneState {
+            channel: channel - 1,
+            remaining_frames: u64::from(telemetry.sample_rate) * TEST_TONE_DURATION_SECONDS,
+            phase: 0.0,
+            drain_until_sample_position: None,
+        });
+        Ok(())
+    }
+
+    pub fn stop_test_tone(&mut self) {
+        self.test_tone = None;
+        if let Some(output) = &self.output {
+            output.set_playing(false);
         }
     }
 
     pub fn load_project(&mut self, project: &ZhowProject, project_path: &str) {
+        if self.output.is_none()
+            && let Some(profile) = default_audio_profile(&self.inventory, project.meta.sample_rate)
+        {
+            self.profile = Some(profile);
+        }
         self.media_ready = 0;
         self.media_faults = 0;
         self.event_plans.clear();
         self.prepared_event = None;
         self.sources.clear();
+        self.render_cursor_frame = 0;
         if project_path.is_empty() {
             self.media_faults = project
                 .assets
@@ -130,19 +272,49 @@ impl AudioController {
                 .tracks
                 .iter()
                 .filter(|track| track.enabled.unwrap_or(true) && !track.muted.unwrap_or(false))
-                .filter_map(|track| track.audio.as_ref())
-                .filter_map(|audio| {
-                    let asset_id = audio.asset_id?;
-                    let path = match resolutions.get(&asset_id)? {
-                        AssetResolution::Ready(path) => path.clone(),
-                        AssetResolution::Missing => return None,
-                    };
-                    Some(AudioSourcePlan {
-                        path,
-                        gain: 10.0_f32.powf(audio.gain_db / 20.0),
-                        pan: audio.pan,
-                        output_channels: audio.output_channels.clone(),
-                    })
+                .filter_map(|track| track.audio.as_ref().map(|audio| (track, audio)))
+                .flat_map(|(track, audio)| {
+                    if track.clips.is_empty() {
+                        audio
+                            .asset_id
+                            .and_then(|asset_id| {
+                                resolved_audio_plan(
+                                    &resolutions,
+                                    asset_id,
+                                    audio,
+                                    AudioClipTiming {
+                                        start_tick: 0,
+                                        duration_tick: event.duration_tick.get(),
+                                        source_in_tick: 0,
+                                        playback_rate: 1.0,
+                                        fade_in_tick: 0,
+                                        fade_out_tick: 0,
+                                    },
+                                )
+                            })
+                            .into_iter()
+                            .collect::<Vec<_>>()
+                    } else {
+                        track
+                            .clips
+                            .iter()
+                            .filter_map(|clip| {
+                                resolved_audio_plan(
+                                    &resolutions,
+                                    clip.asset_id,
+                                    audio,
+                                    AudioClipTiming {
+                                        start_tick: clip.start_tick.get(),
+                                        duration_tick: clip.duration_tick.get(),
+                                        source_in_tick: clip.source_in_tick.get(),
+                                        playback_rate: clip.playback_rate,
+                                        fade_in_tick: clip.fade_in_tick.get(),
+                                        fade_out_tick: clip.fade_out_tick.get(),
+                                    },
+                                )
+                            })
+                            .collect()
+                    }
                 })
                 .collect::<Vec<_>>();
             if !plans.is_empty() {
@@ -156,29 +328,12 @@ impl AudioController {
             if let Some(output) = &self.output {
                 output.set_playing(false);
             }
-            self.output = None;
             self.previous_playing = false;
             self.last_project_tick = 0;
+            self.render_cursor_frame = 0;
             return Ok(());
         }
-        if self.output.is_none() {
-            let queue_frames = self
-                .available_device
-                .as_ref()
-                .map_or(48_000, |device| device.default_sample_rate as usize);
-            let output = CpalAudioOutput::open_default(queue_frames)?;
-            self.available_device = Some(AudioDeviceInfo {
-                id: output.telemetry().device_id,
-                name: output.telemetry().device_name,
-                is_default: true,
-                default_sample_rate: output.telemetry().sample_rate,
-                default_channels: output.telemetry().channels,
-                default_buffer_frames: output.telemetry().buffer_frames,
-            });
-            self.output = Some(output);
-            self.fault.clear();
-        }
-        Ok(())
+        self.ensure_monitor_output()
     }
 
     pub fn sync(
@@ -201,22 +356,53 @@ impl AudioController {
             };
         };
 
-        if should_play {
-            if !self.previous_playing {
+        let test_active = self.test_tone.is_some();
+        if should_play || test_active {
+            if should_play && !self.previous_playing {
                 output.reset_position();
                 self.last_project_tick = 0;
+                self.render_cursor_frame = 0;
             }
             let before = output.telemetry();
             let target_frames = u64::from(before.sample_rate) * READ_AHEAD_MILLISECONDS / 1_000;
-            let missing_frames = target_frames.saturating_sub(before.queue_depth_frames);
+            let low_water_frames =
+                u64::from(before.sample_rate) * READ_AHEAD_LOW_WATER_MILLISECONDS / 1_000;
+            let missing_frames = if before.queue_depth_frames < low_water_frames {
+                target_frames.saturating_sub(before.queue_depth_frames)
+            } else {
+                0
+            };
             if missing_frames > 0 {
-                let render = render_frames(
-                    &mut self.sources,
-                    missing_frames,
-                    before.sample_rate,
-                    before.channels,
-                    &mut self.media_faults,
-                );
+                let mut render = if should_play {
+                    render_frames(
+                        &mut self.sources,
+                        missing_frames,
+                        self.render_cursor_frame,
+                        before.sample_rate,
+                        before.channels,
+                        &mut self.media_faults,
+                    )
+                } else {
+                    silence_frames(missing_frames, before.channels)
+                };
+                self.render_cursor_frame = self.render_cursor_frame.saturating_add(missing_frames);
+                if let (Some(samples), Some(tone)) = (render.as_mut(), self.test_tone.as_mut()) {
+                    let tone_frames = render_test_tone(
+                        samples,
+                        missing_frames,
+                        before.sample_rate,
+                        before.channels,
+                        tone,
+                    );
+                    if tone.remaining_frames == 0 && tone.drain_until_sample_position.is_none() {
+                        tone.drain_until_sample_position = Some(
+                            before
+                                .sample_position
+                                .saturating_add(before.queue_depth_frames)
+                                .saturating_add(tone_frames),
+                        );
+                    }
+                }
                 if let Some(samples) = render {
                     if let Err(error) = output.push_interleaved(&samples)
                         && !matches!(error, AudioError::QueueFull)
@@ -231,6 +417,15 @@ impl AudioController {
         }
 
         let telemetry = output.telemetry();
+        if self.test_tone.as_ref().is_some_and(|tone| {
+            tone.drain_until_sample_position
+                .is_some_and(|end| telemetry.sample_position >= end)
+        }) {
+            self.test_tone = None;
+            if !should_play {
+                output.set_playing(false);
+            }
+        }
         let output_fault = telemetry.stream_errors > 0 || !telemetry.online;
         let delta_tick = (should_play && !output_fault).then(|| {
             let delta = telemetry
@@ -256,6 +451,7 @@ impl AudioController {
         }
         self.prepared_event = event_id;
         self.sources.clear();
+        self.render_cursor_frame = 0;
         let Some(plans) = event_id.and_then(|id| self.event_plans.get(&id)) else {
             return;
         };
@@ -267,6 +463,7 @@ impl AudioController {
                     routed: VecDeque::new(),
                     ended: false,
                     faulted: false,
+                    source_skip_frames: None,
                 }),
                 Err(error) => {
                     self.media_faults = self.media_faults.saturating_add(1);
@@ -284,6 +481,8 @@ impl AudioController {
             self.media_ready,
             self.media_faults,
             &self.fault,
+            self.profile.as_ref(),
+            self.output.is_some(),
         )
     }
 }
@@ -291,6 +490,7 @@ impl AudioController {
 fn render_frames(
     sources: &mut [ActiveSource],
     frame_count: u64,
+    render_start_frame: u64,
     sample_rate: u32,
     physical_channels: u16,
     media_faults: &mut u32,
@@ -300,17 +500,52 @@ fn render_frames(
     let sample_count = frames.checked_mul(channels)?;
     let mut output = vec![0.0_f32; sample_count];
 
+    let render_end_frame = render_start_frame.saturating_add(frame_count);
     for source in sources {
+        let source_start = ticks_to_frames(source.plan.start_tick, sample_rate, 1.0);
+        let source_duration = ticks_to_frames(source.plan.duration_tick, sample_rate, 1.0);
+        let source_end = source_start.saturating_add(source_duration);
+        let active_start = render_start_frame.max(source_start);
+        let active_end = render_end_frame.min(source_end);
+        if active_end <= active_start {
+            continue;
+        }
+        discard_source_in(source, sample_rate, physical_channels, media_faults);
+        let active_frames = active_end - active_start;
+        let active_samples = usize::try_from(active_frames).ok()?.checked_mul(channels)?;
         fill_source_queue(
             source,
             sample_rate,
             physical_channels,
-            sample_count,
+            active_samples,
             media_faults,
         );
-        for target in &mut output {
-            if let Some(sample) = source.routed.pop_front() {
-                *target += sample;
+        let destination_offset = usize::try_from(active_start - render_start_frame)
+            .ok()?
+            .checked_mul(channels)?;
+        let local_start_frame = active_start - source_start;
+        let fade_in_frames = ticks_to_frames(source.plan.fade_in_tick, sample_rate, 1.0);
+        let fade_out_frames = ticks_to_frames(source.plan.fade_out_tick, sample_rate, 1.0);
+        for frame in 0..active_frames {
+            let local_frame = local_start_frame + frame;
+            let fade_in_gain = if fade_in_frames > 0 {
+                (local_frame as f32 / fade_in_frames as f32).min(1.0)
+            } else {
+                1.0
+            };
+            let frames_remaining = source_duration.saturating_sub(local_frame);
+            let fade_out_gain = if fade_out_frames > 0 {
+                (frames_remaining as f32 / fade_out_frames as f32).min(1.0)
+            } else {
+                1.0
+            };
+            let fade = fade_in_gain.min(fade_out_gain);
+            for channel in 0..channels {
+                let destination =
+                    destination_offset + usize::try_from(frame).ok()? * channels + channel;
+                if let Some(sample) = source.routed.pop_front() {
+                    output[destination] += sample * fade;
+                }
             }
         }
     }
@@ -318,6 +553,34 @@ fn render_frames(
         *sample = sample.clamp(-1.0, 1.0);
     }
     Some(output)
+}
+
+fn silence_frames(frame_count: u64, channels: u16) -> Option<Vec<f32>> {
+    let samples = usize::try_from(frame_count)
+        .ok()?
+        .checked_mul(usize::from(channels))?;
+    Some(vec![0.0; samples])
+}
+
+fn render_test_tone(
+    samples: &mut [f32],
+    frame_count: u64,
+    sample_rate: u32,
+    channels: u16,
+    state: &mut TestToneState,
+) -> u64 {
+    let rendered_frames = frame_count.min(state.remaining_frames);
+    let channel_count = usize::from(channels);
+    let selected_channel = usize::from(state.channel);
+    let phase_step = std::f64::consts::TAU * TEST_TONE_FREQUENCY_HZ / f64::from(sample_rate);
+    for frame in 0..usize::try_from(rendered_frames).unwrap_or(0) {
+        if let Some(sample) = samples.get_mut(frame * channel_count + selected_channel) {
+            *sample += (state.phase.sin() as f32) * TEST_TONE_LEVEL;
+        }
+        state.phase = (state.phase + phase_step) % std::f64::consts::TAU;
+    }
+    state.remaining_frames = state.remaining_frames.saturating_sub(rendered_frames);
+    rendered_frames
 }
 
 fn fill_source_queue(
@@ -339,9 +602,23 @@ fn fill_source_queue(
         match message {
             ReadAheadMessage::Block(block) => {
                 let block = if block.sample_rate == sample_rate {
-                    block
+                    if (source.plan.playback_rate - 1.0).abs() < f32::EPSILON {
+                        block
+                    } else {
+                        let target_rate =
+                            (sample_rate as f32 / source.plan.playback_rate).round() as u32;
+                        match resample_planar_linear(&block, target_rate.max(1)) {
+                            Ok(block) => block,
+                            Err(error) => {
+                                mark_source_fault(source, media_faults, error.to_string());
+                                break;
+                            }
+                        }
+                    }
                 } else {
-                    match resample_planar_linear(&block, sample_rate) {
+                    let target_rate =
+                        (sample_rate as f32 / source.plan.playback_rate).round() as u32;
+                    match resample_planar_linear(&block, target_rate.max(1)) {
                         Ok(block) => block,
                         Err(error) => {
                             mark_source_fault(source, media_faults, error.to_string());
@@ -392,6 +669,77 @@ fn fill_source_queue(
     }
 }
 
+fn discard_source_in(
+    source: &mut ActiveSource,
+    sample_rate: u32,
+    physical_channels: u16,
+    media_faults: &mut u32,
+) {
+    let mut remaining = source.source_skip_frames.unwrap_or_else(|| {
+        ticks_to_frames(
+            source.plan.source_in_tick,
+            sample_rate,
+            source.plan.playback_rate,
+        )
+    });
+    while remaining > 0 && !source.ended {
+        let chunk_frames = remaining.min(4_096);
+        let chunk_samples = usize::try_from(chunk_frames)
+            .unwrap_or(usize::MAX)
+            .saturating_mul(usize::from(physical_channels));
+        fill_source_queue(
+            source,
+            sample_rate,
+            physical_channels,
+            chunk_samples,
+            media_faults,
+        );
+        let available_frames = source.routed.len() / usize::from(physical_channels);
+        let discard_frames = available_frames.min(chunk_frames as usize);
+        let discard_samples = discard_frames * usize::from(physical_channels);
+        source.routed.drain(..discard_samples);
+        remaining = remaining.saturating_sub(discard_frames as u64);
+        if discard_frames == 0 {
+            break;
+        }
+    }
+    source.source_skip_frames = Some(remaining);
+}
+
+fn ticks_to_frames(ticks: i64, sample_rate: u32, playback_rate: f32) -> u64 {
+    if ticks <= 0 {
+        return 0;
+    }
+    let frames = ticks as f64 * f64::from(sample_rate)
+        / zhow_timebase::PROJECT_TICKS_PER_SECOND as f64
+        / f64::from(playback_rate);
+    frames.round().clamp(0.0, u64::MAX as f64) as u64
+}
+
+fn resolved_audio_plan(
+    resolutions: &HashMap<Uuid, AssetResolution>,
+    asset_id: Uuid,
+    audio: &zhow_domain::AudioTrackSettings,
+    timing: AudioClipTiming,
+) -> Option<AudioSourcePlan> {
+    let path = match resolutions.get(&asset_id)? {
+        AssetResolution::Ready(path) => path.clone(),
+        AssetResolution::Missing => return None,
+    };
+    Some(AudioSourcePlan {
+        path,
+        gain: 10.0_f32.powf(audio.gain_db / 20.0),
+        pan: audio.pan,
+        output_channels: audio.output_channels.clone(),
+        start_tick: timing.start_tick,
+        duration_tick: timing.duration_tick,
+        source_in_tick: timing.source_in_tick,
+        playback_rate: timing.playback_rate,
+        fade_in_tick: timing.fade_in_tick,
+        fade_out_tick: timing.fade_out_tick,
+    })
+}
+
 fn mark_source_fault(source: &mut ActiveSource, media_faults: &mut u32, _error: String) {
     if !source.faulted {
         *media_faults = media_faults.saturating_add(1);
@@ -406,6 +754,8 @@ fn to_wire_status(
     media_ready: u32,
     media_faults: u32,
     fault: &str,
+    profile: Option<&AudioProfile>,
+    monitoring: bool,
 ) -> AudioStatus {
     AudioStatus {
         backend: telemetry.map_or_else(|| "CPAL".into(), |value| value.backend.clone()),
@@ -447,5 +797,42 @@ fn to_wire_status(
         media_ready,
         media_faults,
         fault: fault.into(),
+        profile_backend: profile.map_or_else(String::new, |value| value.backend.clone()),
+        profile_device_id: profile.map_or_else(String::new, |value| value.device_id.clone()),
+        monitoring,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clip_ticks_map_to_output_frames_with_playback_rate() {
+        assert_eq!(
+            ticks_to_frames(zhow_timebase::PROJECT_TICKS_PER_SECOND, 48_000, 1.0),
+            48_000
+        );
+        assert_eq!(
+            ticks_to_frames(zhow_timebase::PROJECT_TICKS_PER_SECOND, 48_000, 2.0),
+            24_000
+        );
+    }
+
+    #[test]
+    fn test_tone_is_isolated_to_the_selected_channel_and_bounded() {
+        let mut state = TestToneState {
+            channel: 1,
+            remaining_frames: 4,
+            phase: 0.0,
+            drain_until_sample_position: None,
+        };
+        let mut samples = vec![0.0; 12];
+        assert_eq!(render_test_tone(&mut samples, 6, 48_000, 2, &mut state), 4);
+        assert_eq!(state.remaining_frames, 0);
+        assert!(samples.chunks_exact(2).all(|frame| frame[0] == 0.0));
+        assert!(samples.iter().all(|sample| sample.abs() <= TEST_TONE_LEVEL));
+        assert_eq!(samples[9], 0.0);
+        assert_eq!(samples[11], 0.0);
     }
 }

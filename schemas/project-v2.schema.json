@@ -117,6 +117,16 @@
         },
         "gridPolicy": {
           "$ref": "#/$defs/gridPolicy"
+        },
+        "clips": {
+          "type": "array",
+          "maxItems": 10000,
+          "items": {
+            "$ref": "#/$defs/mediaClip"
+          }
+        },
+        "video": {
+          "$ref": "#/$defs/videoTrackSettings"
         }
       },
       "allOf": [
@@ -152,6 +162,142 @@
           }
         }
       ]
+    },
+    "mediaClip": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "assetId",
+        "startTick",
+        "durationTick",
+        "sourceInTick",
+        "playbackRate",
+        "fadeInTick",
+        "fadeOutTick"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "https://zhowtime.app/schemas/project-v1.schema.json#/$defs/id"
+        },
+        "assetId": {
+          "$ref": "https://zhowtime.app/schemas/project-v1.schema.json#/$defs/id"
+        },
+        "startTick": {
+          "$ref": "https://zhowtime.app/schemas/project-v1.schema.json#/$defs/tick"
+        },
+        "durationTick": {
+          "$ref": "https://zhowtime.app/schemas/project-v1.schema.json#/$defs/tick"
+        },
+        "sourceInTick": {
+          "$ref": "https://zhowtime.app/schemas/project-v1.schema.json#/$defs/tick"
+        },
+        "playbackRate": {
+          "type": "number",
+          "minimum": 0.05,
+          "maximum": 8
+        },
+        "fadeInTick": {
+          "$ref": "https://zhowtime.app/schemas/project-v1.schema.json#/$defs/tick"
+        },
+        "fadeOutTick": {
+          "$ref": "https://zhowtime.app/schemas/project-v1.schema.json#/$defs/tick"
+        }
+      }
+    },
+    "videoTrackSettings": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["opacity", "blendMode", "transform"],
+      "properties": {
+        "opacity": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "blendMode": {
+          "enum": ["normal", "add", "multiply", "screen"]
+        },
+        "outputId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 260
+        },
+        "transform": {
+          "$ref": "#/$defs/videoTransform"
+        }
+      }
+    },
+    "videoTransform": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "positionX",
+        "positionY",
+        "scaleX",
+        "scaleY",
+        "rotationDegrees",
+        "crop",
+        "cornerPin"
+      ],
+      "properties": {
+        "positionX": {
+          "type": "number",
+          "minimum": -16,
+          "maximum": 16
+        },
+        "positionY": {
+          "type": "number",
+          "minimum": -16,
+          "maximum": 16
+        },
+        "scaleX": {
+          "type": "number",
+          "minimum": 0.01,
+          "maximum": 32
+        },
+        "scaleY": {
+          "type": "number",
+          "minimum": 0.01,
+          "maximum": 32
+        },
+        "rotationDegrees": {
+          "type": "number",
+          "minimum": -3600,
+          "maximum": 3600
+        },
+        "crop": {
+          "$ref": "#/$defs/videoCrop"
+        },
+        "cornerPin": {
+          "type": "array",
+          "minItems": 4,
+          "maxItems": 4,
+          "items": {
+            "$ref": "#/$defs/normalizedPoint"
+          }
+        }
+      }
+    },
+    "videoCrop": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["left", "top", "right", "bottom"],
+      "properties": {
+        "left": { "type": "number", "minimum": 0, "maximum": 1 },
+        "top": { "type": "number", "minimum": 0, "maximum": 1 },
+        "right": { "type": "number", "minimum": 0, "maximum": 1 },
+        "bottom": { "type": "number", "minimum": 0, "maximum": 1 }
+      }
+    },
+    "normalizedPoint": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["x", "y"],
+      "properties": {
+        "x": { "type": "number", "minimum": -4, "maximum": 4 },
+        "y": { "type": "number", "minimum": -4, "maximum": 4 }
+      }
     },
     "tempoTrackSettings": {
       "type": "object",

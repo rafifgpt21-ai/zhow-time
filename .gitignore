@@ -2,6 +2,7 @@ node_modules/
 dist/
 coverage/
 target/
+artifacts/
 src-tauri/target/
 src-tauri/gen/
 *.log

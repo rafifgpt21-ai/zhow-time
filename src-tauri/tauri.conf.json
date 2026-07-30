@@ -28,8 +28,13 @@
         "connect-src": "'self' ipc: http://ipc.localhost",
         "font-src": "'self' data:",
         "img-src": "'self' asset: http://asset.localhost data: blob:",
+        "media-src": "'self' asset: http://asset.localhost blob:",
         "style-src": "'self' 'unsafe-inline'",
-        "script-src": "'self'"
+        "script-src": "'self' 'unsafe-eval'"
+      },
+      "assetProtocol": {
+        "enable": true,
+        "scope": ["**"]
       }
     }
   },

@@ -71,6 +71,47 @@ export async function pickAssetPath(): Promise<string | null> {
   return typeof result === 'string' ? result : null;
 }
 
+export async function pickMediaPaths(): Promise<string[]> {
+  if (!window.__TAURI_INTERNALS__) {
+    return [];
+  }
+  const { open } = await import('@tauri-apps/plugin-dialog');
+  const result = await open({
+    multiple: true,
+    directory: false,
+    title: 'Import audio or video',
+    filters: [
+      {
+        name: 'Audio and video',
+        extensions: [
+          'wav',
+          'wave',
+          'flac',
+          'mp3',
+          'aac',
+          'm4a',
+          'ogg',
+          'oga',
+          'opus',
+          'aiff',
+          'aif',
+          'mp4',
+          'mov',
+          'mkv',
+          'webm',
+          'avi',
+          'm4v',
+          'mpeg',
+          'mpg',
+          'wmv',
+        ],
+      },
+    ],
+  });
+  if (Array.isArray(result)) return result;
+  return typeof result === 'string' ? [result] : [];
+}
+
 function sanitizeName(value: string): string {
   return value.replace(/[<>:"/\\|?*]/g, '_').trim() || 'Untitled Show';
 }

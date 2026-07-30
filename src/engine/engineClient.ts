@@ -1,5 +1,7 @@
 import type { PlaybackEvent, ZhowProject } from '../domain/project';
 import type {
+  AudioDeviceInventory,
+  AudioProfile,
   EngineEvent,
   EngineSnapshot,
   PlaybackCommand,
@@ -10,7 +12,7 @@ import type {
 
 type EventListener = (event: EngineEvent) => void;
 
-const SIMULATED_STEP_TICKS = 17_640_000n;
+const SIMULATED_STEP_TICKS = 2_352_000n;
 const listeners = new Set<EventListener>();
 const appliedCommandIds = new Set<string>();
 
@@ -26,6 +28,14 @@ let stagedEventId: string | null = null;
 let eventElapsedTick = 0n;
 let lastCommandSequence = '0';
 let lastCommandId = '';
+let simulatedAudioProfile: AudioProfile = {
+  backend: 'wasapi',
+  deviceId: 'wasapi:sim-audio',
+  sampleRate: 48_000,
+  channels: 16,
+  sampleFormat: 'f32',
+  bufferFrames: 256,
+};
 
 export async function subscribeToEngine(listener: EventListener): Promise<() => void> {
   if (window.__TAURI_INTERNALS__) {
@@ -63,6 +73,76 @@ export async function sendPlaybackCommand(command: PlaybackCommand): Promise<voi
   emitSnapshot();
 }
 
+export async function requestAudioDevices(refresh = false): Promise<string> {
+  const requestId = crypto.randomUUID();
+  if (window.__TAURI_INTERNALS__) {
+    const { invoke } = await import('@tauri-apps/api/core');
+    await invoke('request_audio_devices', { requestId, refresh });
+  } else {
+    emit({ type: 'audioInventory', inventory: simulatedAudioInventory(requestId) });
+  }
+  return requestId;
+}
+
+export async function configureAudio(profile: AudioProfile): Promise<string> {
+  const requestId = crypto.randomUUID();
+  if (window.__TAURI_INTERNALS__) {
+    const { invoke } = await import('@tauri-apps/api/core');
+    await invoke('configure_audio', { requestId, profile });
+  } else {
+    simulatedAudioProfile = structuredClone(profile);
+    emit({
+      type: 'audioConfigurationResult',
+      result: {
+        requestId,
+        accepted: true,
+        message: 'simulated audio profile applied',
+        activeProfile: structuredClone(profile),
+      },
+    });
+    emitSnapshot();
+  }
+  return requestId;
+}
+
+export async function sendAudioTestTone(channel: number, stop = false): Promise<string> {
+  const requestId = crypto.randomUUID();
+  if (window.__TAURI_INTERNALS__) {
+    const { invoke } = await import('@tauri-apps/api/core');
+    await invoke('send_audio_test_tone', { requestId, channel, stop });
+  } else {
+    emit({
+      type: 'audioTestToneResult',
+      result: {
+        requestId,
+        accepted: true,
+        message: stop ? 'simulated test tone stopped' : 'simulated two-second test tone started',
+        channel,
+        playing: !stop,
+      },
+    });
+  }
+  return requestId;
+}
+
+export async function loadAudioSettings(): Promise<AudioProfile | null> {
+  if (window.__TAURI_INTERNALS__) {
+    const { invoke } = await import('@tauri-apps/api/core');
+    return invoke<AudioProfile | null>('load_audio_settings');
+  }
+  const source = window.localStorage.getItem('zhow-time.audio-settings.v1');
+  return source ? (JSON.parse(source) as AudioProfile) : null;
+}
+
+export async function saveAudioSettings(profile: AudioProfile): Promise<void> {
+  if (window.__TAURI_INTERNALS__) {
+    const { invoke } = await import('@tauri-apps/api/core');
+    await invoke('save_audio_settings', { profile });
+    return;
+  }
+  window.localStorage.setItem('zhow-time.audio-settings.v1', JSON.stringify(profile));
+}
+
 async function subscribeThroughTauri(listener: EventListener): Promise<() => void> {
   const { Channel, invoke } = await import('@tauri-apps/api/core');
   const channel = new Channel<EngineEvent>();
@@ -86,20 +166,21 @@ async function subscribeThroughTauri(listener: EventListener): Promise<() => voi
 }
 
 function subscribeToBrowserSimulation(listener: EventListener): () => void {
-  listeners.add(listener);
-  listener({
+  const subscription: EventListener = (event) => listener(event);
+  listeners.add(subscription);
+  subscription({
     type: 'connection',
     status: 'connected',
     message: 'Browser preview using deterministic simulated outputs',
   });
-  listener({ type: 'snapshot', snapshot: simulatedSnapshot() });
+  subscription({ type: 'snapshot', snapshot: simulatedSnapshot() });
 
   if (simulationTimer === null) {
-    simulationTimer = window.setInterval(stepSimulation, 250);
+    simulationTimer = window.setInterval(stepSimulation, 1000 / 30);
   }
 
   return () => {
-    listeners.delete(listener);
+    listeners.delete(subscription);
     if (listeners.size === 0 && simulationTimer !== null) {
       window.clearInterval(simulationTimer);
       simulationTimer = null;
@@ -301,12 +382,15 @@ function simulatedSnapshot(): EngineSnapshot {
     lastCommandId,
     audio: {
       backend: 'Browser simulation',
-      deviceId: 'sim-audio',
+      deviceId: simulatedAudioProfile.deviceId,
       deviceName: 'Simulated 16-channel audio',
-      sampleRate: 48_000,
-      channels: 16,
-      bufferFrames: 256,
-      samplePosition: ((eventElapsedTick * 48_000n) / 70_560_000n).toString(),
+      sampleRate: simulatedAudioProfile.sampleRate,
+      channels: simulatedAudioProfile.channels,
+      bufferFrames: simulatedAudioProfile.bufferFrames ?? 0,
+      samplePosition: (
+        (eventElapsedTick * BigInt(simulatedAudioProfile.sampleRate)) /
+        70_560_000n
+      ).toString(),
       projectTick: eventElapsedTick.toString(),
       underflows: '0',
       streamErrors: '0',
@@ -315,12 +399,36 @@ function simulatedSnapshot(): EngineSnapshot {
       online: true,
       recovering: false,
       playing: transportState === 'playing',
-      peaks: Array.from({ length: 16 }, (_, index) =>
+      peaks: Array.from({ length: simulatedAudioProfile.channels }, (_, index) =>
         transportState === 'playing' ? Math.max(0.04, 0.58 - index * 0.025) : 0,
       ),
       mediaReady: simulationProject?.assets.filter((asset) => asset.kind === 'audio').length ?? 0,
       mediaFaults: 0,
       fault: '',
+      profileBackend: simulatedAudioProfile.backend,
+      profileDeviceId: simulatedAudioProfile.deviceId,
+      monitoring: true,
+    },
+    video: {
+      backend: 'Browser media simulation',
+      decoderAvailable: true,
+      outputOnline: true,
+      outputName: 'WebView stage preview',
+      playing: transportState === 'playing',
+      preRollReady: true,
+      queuedFrames: transportState === 'playing' ? '6' : '0',
+      presentedFrames: ((eventElapsedTick * 30n) / 70_560_000n).toString(),
+      droppedFrames: '0',
+      lateFrames: '0',
+      decodeErrors: '0',
+      mediaReady: simulationProject?.assets.filter((asset) => asset.kind === 'video').length ?? 0,
+      mediaFaults: 0,
+      previewFrameNumber: ((eventElapsedTick * 30n) / 70_560_000n).toString(),
+      previewPtsTick: eventElapsedTick.toString(),
+      previewWidth: simulationProject?.meta.canvas.width ?? 1920,
+      previewHeight: simulationProject?.meta.canvas.height ?? 1080,
+      fault: '',
+      gpuUploadErrors: '0',
     },
     devices: [
       {
@@ -350,6 +458,37 @@ function simulatedSnapshot(): EngineSnapshot {
         name: 'Simulated command sink',
         online: true,
         detail: 'Commands logged, never transmitted',
+      },
+    ],
+  };
+}
+
+function simulatedAudioInventory(requestId: string): AudioDeviceInventory {
+  return {
+    requestId,
+    asioCompiled: false,
+    error: '',
+    devices: [
+      {
+        id: 'wasapi:sim-audio',
+        backend: 'wasapi',
+        nativeId: 'sim-audio',
+        name: 'Simulated 16-channel audio',
+        isDefault: true,
+        defaultSampleRate: 48_000,
+        defaultChannels: 16,
+        defaultSampleFormat: 'f32',
+        streamOptions: [
+          {
+            channels: 16,
+            sampleFormat: 'f32',
+            minimumSampleRate: 44_100,
+            maximumSampleRate: 96_000,
+            minimumBufferFrames: 32,
+            maximumBufferFrames: 2048,
+            isDefault: true,
+          },
+        ],
       },
     ],
   };

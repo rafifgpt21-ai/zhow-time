@@ -4,7 +4,8 @@ use std::time::Instant;
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{
-    Device, FromSample, OutputCallbackInfo, Sample, SampleFormat, SizedSample, Stream, StreamConfig,
+    BufferSize, Device, FromSample, Host, OutputCallbackInfo, Sample, SampleFormat, SizedSample,
+    Stream, StreamConfig, SupportedBufferSize, available_hosts, host_from_id,
 };
 use rtrb::{Consumer, Producer, RingBuffer};
 use serde::{Deserialize, Serialize};
@@ -25,6 +26,50 @@ pub struct AudioDeviceInfo {
     pub default_sample_rate: u32,
     pub default_channels: u16,
     pub default_buffer_frames: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AudioStreamOption {
+    pub channels: u16,
+    pub sample_format: String,
+    pub minimum_sample_rate: u32,
+    pub maximum_sample_rate: u32,
+    pub minimum_buffer_frames: u32,
+    pub maximum_buffer_frames: u32,
+    pub is_default: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AudioDeviceDescriptor {
+    pub id: String,
+    pub backend: String,
+    pub native_id: String,
+    pub name: String,
+    pub is_default: bool,
+    pub default_sample_rate: u32,
+    pub default_channels: u16,
+    pub default_sample_format: String,
+    pub stream_options: Vec<AudioStreamOption>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AudioDeviceInventory {
+    pub devices: Vec<AudioDeviceDescriptor>,
+    pub asio_compiled: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AudioProfile {
+    pub backend: String,
+    pub device_id: String,
+    pub sample_rate: u32,
+    pub channels: u16,
+    pub sample_format: String,
+    pub buffer_frames: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -73,30 +118,60 @@ pub struct CpalAudioOutput {
 
 impl CpalAudioOutput {
     pub fn open_default(queue_frames: usize) -> Result<Self, AudioError> {
-        let host = cpal::default_host();
-        let device = host
-            .default_output_device()
+        let inventory = enumerate_output_devices_detailed()?;
+        let profile = default_audio_profile(&inventory, 48_000)
             .ok_or_else(|| AudioError::Device("no default output device is available".into()))?;
-        Self::open_device(device, queue_frames)
+        Self::open_profile(&profile, queue_frames)
     }
 
     pub fn open_by_id(device_id: &str, queue_frames: usize) -> Result<Self, AudioError> {
-        let host = cpal::default_host();
-        let id = device_id
-            .parse()
-            .map_err(|error| AudioError::Device(format!("invalid device ID: {error}")))?;
-        let device = host
-            .device_by_id(&id)
+        let default = enumerate_output_devices_detailed()?
+            .devices
+            .into_iter()
+            .find(|device| device.native_id == device_id || device.id == device_id)
             .ok_or_else(|| AudioError::Device("selected output device is unavailable".into()))?;
-        Self::open_device(device, queue_frames)
+        Self::open_profile(
+            &profile_from_descriptor(&default, default.default_sample_rate),
+            queue_frames,
+        )
     }
 
-    fn open_device(device: Device, queue_frames: usize) -> Result<Self, AudioError> {
+    pub fn open_profile(profile: &AudioProfile, queue_frames: usize) -> Result<Self, AudioError> {
+        validate_profile(profile)?;
+        let (host, device) = resolve_profile_device(profile)?;
         let supported = device
-            .default_output_config()
-            .map_err(|error| AudioError::Device(error.to_string()))?;
+            .supported_output_configs()
+            .map_err(|error| AudioError::Device(error.to_string()))?
+            .find(|config| {
+                config.channels() == profile.channels
+                    && sample_format_name(config.sample_format()) == profile.sample_format
+                    && profile.sample_rate >= config.min_sample_rate()
+                    && profile.sample_rate <= config.max_sample_rate()
+                    && buffer_supported(config.buffer_size(), profile.buffer_frames)
+            })
+            .ok_or_else(|| {
+                AudioError::Device(
+                    "selected sample rate, channel count, format, or buffer is unsupported".into(),
+                )
+            })?;
         let sample_format = supported.sample_format();
-        let config: StreamConfig = supported.into();
+        let config = StreamConfig {
+            channels: profile.channels,
+            sample_rate: profile.sample_rate,
+            buffer_size: profile
+                .buffer_frames
+                .map_or(BufferSize::Default, BufferSize::Fixed),
+        };
+        Self::open_device(host, device, config, sample_format, queue_frames)
+    }
+
+    fn open_device(
+        host: Host,
+        device: Device,
+        config: StreamConfig,
+        sample_format: SampleFormat,
+        queue_frames: usize,
+    ) -> Result<Self, AudioError> {
         let channels = config.channels;
         if channels == 0 || channels > 64 {
             return Err(AudioError::Device(format!(
@@ -137,7 +212,7 @@ impl CpalAudioOutput {
             stream,
             producer,
             shared,
-            backend: cpal::default_host().id().name().into(),
+            backend: host.id().name().into(),
             device_id,
             device_name,
             sample_rate,
@@ -217,36 +292,202 @@ impl CpalAudioOutput {
 }
 
 pub fn enumerate_output_devices() -> Result<Vec<AudioDeviceInfo>, AudioError> {
-    let host = cpal::default_host();
-    let default_id = host
-        .default_output_device()
-        .and_then(|device| device.id().ok())
-        .map(|id| id.to_string());
-    let devices = host
-        .output_devices()
-        .map_err(|error| AudioError::Device(error.to_string()))?;
+    Ok(enumerate_output_devices_detailed()?
+        .devices
+        .into_iter()
+        .map(|device| AudioDeviceInfo {
+            id: device.id,
+            name: device.name,
+            is_default: device.is_default,
+            default_sample_rate: device.default_sample_rate,
+            default_channels: device.default_channels,
+            default_buffer_frames: device
+                .stream_options
+                .iter()
+                .find(|option| option.is_default)
+                .map_or(0, |option| option.minimum_buffer_frames),
+        })
+        .collect())
+}
+
+pub fn enumerate_output_devices_detailed() -> Result<AudioDeviceInventory, AudioError> {
     let mut output = Vec::new();
-    for device in devices {
-        let id = device
-            .id()
-            .map_err(|error| AudioError::Device(error.to_string()))?
-            .to_string();
-        let config = device
-            .default_output_config()
+    for host_id in available_hosts() {
+        let backend = host_id.name().to_ascii_lowercase();
+        if backend == "asio" && !cfg!(feature = "asio") {
+            continue;
+        }
+        let host = host_from_id(host_id).map_err(|error| AudioError::Device(error.to_string()))?;
+        let default_id = host
+            .default_output_device()
+            .and_then(|device| device.id().ok())
+            .map(|id| id.to_string());
+        let devices = host
+            .output_devices()
             .map_err(|error| AudioError::Device(error.to_string()))?;
-        output.push(AudioDeviceInfo {
-            is_default: default_id.as_deref() == Some(&id),
-            id,
-            name: device.to_string(),
-            default_sample_rate: config.sample_rate(),
-            default_channels: config.channels(),
-            default_buffer_frames: match config.buffer_size() {
-                cpal::SupportedBufferSize::Range { min, .. } => *min,
-                cpal::SupportedBufferSize::Unknown => 0,
-            },
-        });
+        for device in devices {
+            let native_id = device
+                .id()
+                .map_err(|error| AudioError::Device(error.to_string()))?
+                .to_string();
+            let default = device
+                .default_output_config()
+                .map_err(|error| AudioError::Device(error.to_string()))?;
+            let default_format = sample_format_name(default.sample_format()).to_owned();
+            let default_rate = default.sample_rate();
+            let default_channels = default.channels();
+            let stream_options = device
+                .supported_output_configs()
+                .map_err(|error| AudioError::Device(error.to_string()))?
+                .map(|config| {
+                    let (minimum_buffer_frames, maximum_buffer_frames) =
+                        supported_buffer_range(config.buffer_size());
+                    AudioStreamOption {
+                        channels: config.channels(),
+                        sample_format: sample_format_name(config.sample_format()).to_owned(),
+                        minimum_sample_rate: config.min_sample_rate(),
+                        maximum_sample_rate: config.max_sample_rate(),
+                        minimum_buffer_frames,
+                        maximum_buffer_frames,
+                        is_default: config.channels() == default_channels
+                            && config.sample_format() == default.sample_format()
+                            && default_rate >= config.min_sample_rate()
+                            && default_rate <= config.max_sample_rate(),
+                    }
+                })
+                .collect();
+            output.push(AudioDeviceDescriptor {
+                id: format!("{backend}:{native_id}"),
+                backend: backend.clone(),
+                native_id: native_id.clone(),
+                name: device.to_string(),
+                is_default: default_id.as_deref() == Some(&native_id),
+                default_sample_rate: default_rate,
+                default_channels,
+                default_sample_format: default_format,
+                stream_options,
+            });
+        }
     }
-    Ok(output)
+    output.sort_by(|left, right| {
+        left.backend
+            .cmp(&right.backend)
+            .then_with(|| right.is_default.cmp(&left.is_default))
+            .then_with(|| left.name.cmp(&right.name))
+    });
+    Ok(AudioDeviceInventory {
+        devices: output,
+        asio_compiled: cfg!(feature = "asio"),
+    })
+}
+
+pub fn default_audio_profile(
+    inventory: &AudioDeviceInventory,
+    preferred_sample_rate: u32,
+) -> Option<AudioProfile> {
+    let device = inventory
+        .devices
+        .iter()
+        .find(|device| device.backend == "wasapi" && device.is_default)
+        .or_else(|| {
+            inventory
+                .devices
+                .iter()
+                .find(|device| device.backend == "wasapi")
+        })
+        .or_else(|| inventory.devices.first())?;
+    let sample_rate = device
+        .stream_options
+        .iter()
+        .find(|option| {
+            option.channels == device.default_channels
+                && option.sample_format == device.default_sample_format
+                && preferred_sample_rate >= option.minimum_sample_rate
+                && preferred_sample_rate <= option.maximum_sample_rate
+        })
+        .map_or(device.default_sample_rate, |_| preferred_sample_rate);
+    Some(profile_from_descriptor(device, sample_rate))
+}
+
+fn profile_from_descriptor(device: &AudioDeviceDescriptor, sample_rate: u32) -> AudioProfile {
+    AudioProfile {
+        backend: device.backend.clone(),
+        device_id: device.id.clone(),
+        sample_rate,
+        channels: device.default_channels,
+        sample_format: device.default_sample_format.clone(),
+        buffer_frames: None,
+    }
+}
+
+fn validate_profile(profile: &AudioProfile) -> Result<(), AudioError> {
+    if profile.backend.is_empty()
+        || !profile
+            .device_id
+            .starts_with(&format!("{}:", profile.backend))
+        || profile.sample_rate == 0
+        || profile.channels == 0
+        || profile.channels > 64
+    {
+        return Err(AudioError::Device("invalid audio profile".into()));
+    }
+    if profile.buffer_frames == Some(0) {
+        return Err(AudioError::Device(
+            "audio buffer must be greater than zero".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn resolve_profile_device(profile: &AudioProfile) -> Result<(Host, Device), AudioError> {
+    let host_id = available_hosts()
+        .into_iter()
+        .find(|id| id.name().eq_ignore_ascii_case(&profile.backend))
+        .ok_or_else(|| {
+            AudioError::Device(format!("audio backend {} is unavailable", profile.backend))
+        })?;
+    let host = host_from_id(host_id).map_err(|error| AudioError::Device(error.to_string()))?;
+    let native_id = profile
+        .device_id
+        .strip_prefix(&format!("{}:", profile.backend))
+        .ok_or_else(|| AudioError::Device("audio device ID does not match its backend".into()))?;
+    let device = host
+        .output_devices()
+        .map_err(|error| AudioError::Device(error.to_string()))?
+        .find(|device| device.id().is_ok_and(|id| id.to_string() == native_id))
+        .ok_or_else(|| AudioError::Device("selected output device is unavailable".into()))?;
+    Ok((host, device))
+}
+
+fn buffer_supported(supported: &SupportedBufferSize, requested: Option<u32>) -> bool {
+    match (supported, requested) {
+        (_, None) | (SupportedBufferSize::Unknown, Some(_)) => true,
+        (SupportedBufferSize::Range { min, max }, Some(value)) => value >= *min && value <= *max,
+    }
+}
+
+fn supported_buffer_range(supported: &SupportedBufferSize) -> (u32, u32) {
+    match supported {
+        SupportedBufferSize::Range { min, max } => (*min, *max),
+        SupportedBufferSize::Unknown => (0, 0),
+    }
+}
+
+fn sample_format_name(format: SampleFormat) -> &'static str {
+    match format {
+        SampleFormat::I8 => "i8",
+        SampleFormat::I16 => "i16",
+        SampleFormat::I24 => "i24",
+        SampleFormat::I32 => "i32",
+        SampleFormat::I64 => "i64",
+        SampleFormat::U8 => "u8",
+        SampleFormat::U16 => "u16",
+        SampleFormat::U32 => "u32",
+        SampleFormat::U64 => "u64",
+        SampleFormat::F32 => "f32",
+        SampleFormat::F64 => "f64",
+        _ => "unknown",
+    }
 }
 
 fn build_stream(
@@ -349,6 +590,79 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn descriptor(
+        backend: &str,
+        native_id: &str,
+        is_default: bool,
+        minimum_sample_rate: u32,
+        maximum_sample_rate: u32,
+    ) -> AudioDeviceDescriptor {
+        AudioDeviceDescriptor {
+            id: format!("{backend}:{native_id}"),
+            backend: backend.into(),
+            native_id: native_id.into(),
+            name: format!("{backend} output"),
+            is_default,
+            default_sample_rate: 48_000,
+            default_channels: 2,
+            default_sample_format: "f32".into(),
+            stream_options: vec![AudioStreamOption {
+                channels: 2,
+                sample_format: "f32".into(),
+                minimum_sample_rate,
+                maximum_sample_rate,
+                minimum_buffer_frames: 64,
+                maximum_buffer_frames: 2048,
+                is_default: true,
+            }],
+        }
+    }
+
+    #[test]
+    fn default_profile_prefers_wasapi_and_project_sample_rate() {
+        let inventory = AudioDeviceInventory {
+            devices: vec![
+                descriptor("asio", "asio-1", true, 44_100, 96_000),
+                descriptor("wasapi", "wasapi-1", true, 44_100, 96_000),
+            ],
+            asio_compiled: true,
+        };
+
+        let profile = default_audio_profile(&inventory, 96_000).expect("profile");
+
+        assert_eq!(profile.backend, "wasapi");
+        assert_eq!(profile.device_id, "wasapi:wasapi-1");
+        assert_eq!(profile.sample_rate, 96_000);
+        assert_eq!(profile.channels, 2);
+        assert_eq!(profile.buffer_frames, None);
+    }
+
+    #[test]
+    fn default_profile_uses_device_rate_when_project_rate_is_unsupported() {
+        let inventory = AudioDeviceInventory {
+            devices: vec![descriptor("wasapi", "wasapi-1", true, 44_100, 48_000)],
+            asio_compiled: false,
+        };
+
+        let profile = default_audio_profile(&inventory, 192_000).expect("profile");
+
+        assert_eq!(profile.sample_rate, 48_000);
+    }
+
+    #[test]
+    fn profile_identity_must_match_its_backend() {
+        let profile = AudioProfile {
+            backend: "asio".into(),
+            device_id: "wasapi:device-1".into(),
+            sample_rate: 48_000,
+            channels: 2,
+            sample_format: "f32".into(),
+            buffer_frames: Some(256),
+        };
+
+        assert!(validate_profile(&profile).is_err());
+    }
 
     #[test]
     fn sample_position_maps_to_exact_project_tick() {

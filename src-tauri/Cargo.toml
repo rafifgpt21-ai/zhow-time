@@ -16,12 +16,14 @@ atomicwrites = "0.4"
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde"] }
 serde.workspace = true
 serde_json.workspace = true
-tauri = { version = "2", features = [] }
+tauri = { version = "2", features = ["protocol-asset"] }
 tauri-plugin-dialog = "2"
 tokio.workspace = true
 tracing.workspace = true
 uuid.workspace = true
 zhow-domain = { path = "../crates/zhow-domain" }
+zhow-audio = { path = "../crates/zhow-audio" }
 zhow-project = { path = "../crates/zhow-project" }
 zhow-protocol = { path = "../crates/zhow-protocol" }
 zhow-timebase = { path = "../crates/zhow-timebase" }
+zhow-video = { path = "../crates/zhow-video" }
