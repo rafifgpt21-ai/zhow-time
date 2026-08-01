@@ -11,6 +11,7 @@ import {
 } from '../../domain/project';
 import { updateProjectTrack } from '../../domain/timeline';
 import { sendPlaybackCommand } from '../../engine/engineClient';
+import { useRulerScrub } from '../../hooks/useRulerScrub';
 import {
   formatTick,
   PROJECT_TICKS_PER_SECOND,
@@ -307,7 +308,10 @@ export function PlaybackWorkspace({
           tick={transportTick}
           live={Boolean(live)}
           inspectionTick={inspectionTick}
-          onInspectTick={snapshot?.playbackMode === 'live' ? undefined : setInspectionTick}
+          onInspectTick={(tick) => {
+            if (live) setInspectedEventId(live.id);
+            setInspectionTick(tick);
+          }}
         />
       </section>
 
@@ -409,7 +413,11 @@ function EventCard({
         <span className="event-next">{formatNextAction(event.nextAction)}</span>
         <span className="event-progress" style={{ width: `${progress}%` }} />
         {(isLive || isStaged) && (
-          <b className="event-state-label">{isLive ? 'PLAYING' : 'STAGED · CLICK FOR GO'}</b>
+          <span
+            className="event-state-indicator"
+            aria-label={isLive ? 'Live event' : 'Staged event'}
+            role="img"
+          />
         )}
       </button>
       <button
@@ -435,30 +443,33 @@ function ActiveEventRuler({
   tick: bigint;
   live: boolean;
   inspectionTick: bigint;
-  onInspectTick?: (tick: bigint) => void;
+  onInspectTick: (tick: bigint) => void;
 }) {
   const duration = BigInt(event?.durationTick ?? '1');
   const position = Math.min(100, Math.max(0, percent(tick, duration)));
   const inspectPosition = Math.min(100, Math.max(0, percent(inspectionTick, duration)));
+  const scrub = useRulerScrub({
+    durationTick: duration,
+    enabled: Boolean(event),
+    onScrub: onInspectTick,
+  });
   return (
     <div className="active-event-ruler-wrap">
       <div className="active-ruler-label">
         <strong>{event?.name ?? 'No active event'}</strong>
-        <span>{live ? 'LIVE PLAYHEAD' : 'STAGED / INSPECT'}</span>
+        <span>{scrub.scrubbing ? 'SCRUBBING INSPECT' : live ? 'LIVE + INSPECT' : 'PREVIEW'}</span>
         <span>{event?.markers?.length ?? 0} MARKERS</span>
         <span>{event?.loop ? 'LOOP ACTIVE' : 'NO LOOP'}</span>
       </div>
       <button
         type="button"
-        className="active-event-ruler"
-        aria-label="Active event ruler"
-        disabled={!event || !onInspectTick}
-        onClick={(pointer) => {
-          if (!event || !onInspectTick) return;
-          const rect = pointer.currentTarget.getBoundingClientRect();
-          const ratio = Math.min(1, Math.max(0, (pointer.clientX - rect.left) / rect.width));
-          onInspectTick(BigInt(Math.round(Number(duration) * ratio)));
-        }}
+        className={`active-event-ruler${scrub.scrubbing ? ' scrubbing' : ''}`}
+        aria-label={live ? 'Live event inspection ruler' : 'Preview event ruler'}
+        aria-valuemin={0}
+        aria-valuemax={Number(duration)}
+        aria-valuenow={Number(live ? inspectionTick : tick)}
+        disabled={!event}
+        {...scrub.scrubProps}
       >
         {event?.loop && (
           <i
@@ -493,9 +504,8 @@ function ActiveEventRuler({
         <i
           className={live ? 'live-ruler-playhead' : 'preview-ruler-playhead'}
           style={{ left: `${position}%` }}
-        >
-          <span>{live ? 'LIVE' : 'PREVIEW'}</span>
-        </i>
+          aria-hidden="true"
+        />
       </button>
     </div>
   );
@@ -644,26 +654,34 @@ function EventChannelStrip({
   if (!audio) return null;
   return (
     <section className={`event-channel${track.muted ? ' muted' : ''}`}>
-      <strong title={track.name}>{track.name}</strong>
-      <span>{audio.outputChannels.map((channel) => `OUT ${channel}`).join(' / ')}</span>
-      <div className="mixer-channel-meter">
-        <i style={{ height: `${Math.min(100, Math.max(0, peak * 100))}%` }} />
+      <header className="mixer-strip-header">
+        <strong title={track.name}>{track.name}</strong>
+        <span>{audio.outputChannels.map((channel) => `OUT ${channel}`).join(' / ')}</span>
+      </header>
+      <div className="channel-fader-stage">
+        <div className="mixer-channel-meter" aria-label={`${track.name} peak meter`}>
+          <i style={{ height: `${Math.min(100, Math.max(0, peak * 100))}%` }} />
+        </div>
+        <label className="vertical-fader">
+          <span>GAIN</span>
+          <input
+            type="range"
+            min="-96"
+            max="12"
+            step="0.5"
+            value={audio.gainDb}
+            disabled={track.locked}
+            aria-label={`${track.name} channel gain`}
+            aria-orientation="vertical"
+            onChange={(input) =>
+              onPatch({ audio: { ...audio, gainDb: Number(input.target.value) } })
+            }
+          />
+        </label>
       </div>
-      <label>
-        GAIN
-        <input
-          type="range"
-          min="-96"
-          max="12"
-          step="0.5"
-          value={audio.gainDb}
-          disabled={track.locked}
-          onChange={(input) => onPatch({ audio: { ...audio, gainDb: Number(input.target.value) } })}
-        />
-      </label>
       <output>{audio.gainDb.toFixed(1)} dB</output>
-      <label>
-        PAN
+      <label className="channel-pan">
+        <span>PAN</span>
         <input
           type="range"
           min="-1"
@@ -711,31 +729,37 @@ function MasterChannel({
   const right = audio?.peaks[1] ?? left;
   return (
     <section className="master-channel" aria-label="Persistent global master channel">
-      <strong>MASTER</strong>
-      <span>GLOBAL · {audio?.deviceName ?? 'NO DEVICE'}</span>
-      <div className="master-meters">
-        {[left, right].map((peak, index) => (
-          <i key={index}>
-            <b style={{ height: `${Math.min(100, Math.max(0, peak * 100))}%` }} />
-          </i>
-        ))}
+      <header className="mixer-strip-header">
+        <strong>MASTER</strong>
+        <span>GLOBAL · {audio?.deviceName ?? 'NO DEVICE'}</span>
+      </header>
+      <div className="channel-fader-stage master-fader-stage">
+        <div className="master-meters" aria-label="Master stereo peak meter">
+          {[left, right].map((peak, index) => (
+            <i key={index}>
+              <b style={{ height: `${Math.min(100, Math.max(0, peak * 100))}%` }} />
+            </i>
+          ))}
+        </div>
+        <label className="vertical-fader master-fader">
+          <span>LEVEL</span>
+          <input
+            type="range"
+            min="0"
+            max="1.5"
+            step="0.01"
+            value={project.settings.masterVolume}
+            aria-label="Global master level"
+            aria-orientation="vertical"
+            onChange={(input) =>
+              onProjectChange({
+                ...project,
+                settings: { ...project.settings, masterVolume: Number(input.target.value) },
+              })
+            }
+          />
+        </label>
       </div>
-      <label>
-        LEVEL
-        <input
-          type="range"
-          min="0"
-          max="1.5"
-          step="0.01"
-          value={project.settings.masterVolume}
-          onChange={(input) =>
-            onProjectChange({
-              ...project,
-              settings: { ...project.settings, masterVolume: Number(input.target.value) },
-            })
-          }
-        />
-      </label>
       <output>{Math.round(project.settings.masterVolume * 100)}%</output>
       <b className={audio?.online ? 'status-ok' : 'status-fault'}>
         {audio?.online ? 'OUTPUT ONLINE' : 'OUTPUT OFFLINE'}

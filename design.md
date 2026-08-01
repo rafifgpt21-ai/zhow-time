@@ -473,6 +473,10 @@ Preview viewer is muted and may inspect media without claiming to be the engine'
 - The event-channel section is rebuilt from the inspected event's audio tracks in stable track order.
   Gain, pan, mute, lock, routing labels, meters, and faults belong to those event tracks and update
   only that event draft.
+- Event channels use slim Cubase-style vertical strips: fixed header and routing label, adjacent
+  vertical peak meter and level fader, numeric gain readout, compact horizontal pan, then M/S/L
+  buttons. Ordinary strips target 68-76 px; Master is slightly wider for stereo meters and output
+  health. Only event strips scroll horizontally.
 - Switching inspection between events must not stage an event, recall its mix onto Program, or move
   either live transport or preview unless the user explicitly seeks Preview.
 - When inspection differs from Live, the mixer identifies both and provides `FOLLOW LIVE` as an
@@ -493,6 +497,12 @@ Preview viewer is muted and may inspect media without claiming to be the engine'
   Continuous follow modes. Manual scroll or edit suspends Follow instead of fighting the operator.
   The ruler, markers, authored loop range, preview range, cyan edit/preview cursor, and amber live
   playhead retain distinct semantics.
+- Primary-button press on an editable ruler seeks immediately; holding and dragging enters Scrub,
+  captures the pointer outside the ruler, continuously updates the playhead, time display, waveform/
+  filmstrip context, and Preview viewer, then commits the exact release position. The active ruler
+  and cursor visibly identify `SCRUB`. Starting a Timeline scrub pauses Preview and never resumes or
+  changes live output implicitly. Scrubbing a live-event ruler creates an isolated inspection cursor
+  while the amber engine-owned live playhead continues independently.
 - Clip dragging uses a movement threshold, pointer capture, a live ghost, signed delta readout,
   snapping through the shared timeline command path, Escape cancellation, and one atomic commit on
   pointer release. Move and both trim edges enforce event bounds, source bounds, lock state, and

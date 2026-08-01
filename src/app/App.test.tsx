@@ -49,7 +49,7 @@ describe('App', () => {
     const go = screen.getByRole('button', { name: 'GO' });
     await waitFor(() => expect(go).toBeEnabled());
     await user.click(go);
-    expect((await screen.findAllByText('PLAYING')).length).toBeGreaterThan(0);
+    expect(await screen.findByRole('img', { name: 'Live event' })).toBeVisible();
   });
 });
 

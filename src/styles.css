@@ -47,6 +47,41 @@
   box-sizing: border-box;
 }
 
+/* Keep native scrollbars inside the same dark control-room palette. */
+* {
+  scrollbar-color: #4a5962 #171c21;
+  scrollbar-width: thin;
+}
+
+*::-webkit-scrollbar {
+  width: 9px;
+  height: 9px;
+}
+
+*::-webkit-scrollbar-track {
+  border: 1px solid #20282e;
+  background: #171c21;
+}
+
+*::-webkit-scrollbar-thumb {
+  min-height: 28px;
+  border: 2px solid #171c21;
+  border-radius: 5px;
+  background: #4a5962;
+}
+
+*::-webkit-scrollbar-thumb:hover {
+  background: var(--accent-teal);
+}
+
+*::-webkit-scrollbar-thumb:active {
+  background: var(--accent-strong);
+}
+
+*::-webkit-scrollbar-corner {
+  background: #171c21;
+}
+
 html,
 body,
 #root {

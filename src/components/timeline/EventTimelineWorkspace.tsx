@@ -35,6 +35,7 @@ import { inspectMediaAsset } from '../../projects/mediaImport';
 import { pickMediaPaths } from '../../projects/projectPickers';
 import { useEngineStore } from '../../store/engineStore';
 import { useTransportKeyboard } from '../../hooks/useTransportKeyboard';
+import { useRulerScrub } from '../../hooks/useRulerScrub';
 import { ContextMenu, type ContextMenuState } from '../common/ContextMenu';
 import { MediaClipContent } from './MediaClipContent';
 
@@ -76,6 +77,7 @@ export function EventTimelineWorkspace({
     speed: 1 | 2 | 4 | 8;
   } | null>(null);
   const [importing, setImporting] = useState(false);
+  const [isScrubbing, setIsScrubbing] = useState(false);
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
   const sequence = useRef(0n);
   const timelineScrollRef = useRef<HTMLDivElement>(null);
@@ -642,7 +644,7 @@ export function EventTimelineWorkspace({
           />
         </label>
         <output className="timeline-preview-readout">
-          <span>PREVIEW</span> {formatTick(playheadTick.toString())}
+          <span>{isScrubbing ? 'SCRUB' : 'PREVIEW'}</span> {formatTick(playheadTick.toString())}
         </output>
       </div>
 
@@ -707,7 +709,12 @@ export function EventTimelineWorkspace({
               durationTick={duration}
               loop={event.loop}
               markers={event.markers}
+              tick={playheadTick}
               onSeek={preview.seek}
+              onScrubStateChange={(active) => {
+                setIsScrubbing(active);
+                if (active && preview.state === 'playing') preview.pause();
+              }}
               onContext={openRulerContext}
             />
             <div className="timeline-track-section video-track-section">
@@ -846,13 +853,17 @@ function TimelineRuler({
   durationTick,
   loop,
   markers,
+  tick,
   onSeek,
+  onScrubStateChange,
   onContext,
 }: {
   durationTick: bigint;
   loop?: PlaybackEvent['loop'];
   markers?: PlaybackEvent['markers'];
+  tick: bigint;
   onSeek: (tick: bigint) => void;
+  onScrubStateChange: (active: boolean) => void;
   onContext: (
     pointer: React.MouseEvent,
     tick: bigint,
@@ -864,11 +875,21 @@ function TimelineRuler({
     const ratio = clampNumber((pointer.clientX - rect.left) / rect.width, 0, 1);
     return BigInt(Math.round(Number(durationTick) * ratio));
   };
+  const scrub = useRulerScrub({
+    durationTick,
+    onScrub: onSeek,
+    onScrubStart: () => onScrubStateChange(true),
+    onScrubEnd: () => onScrubStateChange(false),
+  });
   return (
     <button
       type="button"
-      className="timeline-ruler"
-      onClick={(event) => onSeek(tickAtPointer(event))}
+      className={`timeline-ruler${scrub.scrubbing ? ' scrubbing' : ''}`}
+      aria-label="Timeline ruler and preview playhead"
+      aria-valuemin={0}
+      aria-valuemax={Number(durationTick)}
+      aria-valuenow={Number(tick)}
+      {...scrub.scrubProps}
       onContextMenu={(event) => onContext(event, tickAtPointer(event))}
     >
       {loop && (
@@ -901,6 +922,13 @@ function TimelineRuler({
           {formatTick(((durationTick * BigInt(index)) / 10n).toString()).slice(3, 8)}
         </span>
       ))}
+      <i
+        className="timeline-ruler-playhead"
+        style={{ left: `${percent(tick, durationTick)}%` }}
+        aria-hidden="true"
+      >
+        <span>{scrub.scrubbing ? 'SCRUB' : 'PREVIEW'}</span>
+      </i>
     </button>
   );
 }
