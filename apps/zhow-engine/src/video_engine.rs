@@ -4,11 +4,11 @@ use std::path::{Path, PathBuf};
 use uuid::Uuid;
 use zhow_domain::{AssetKind, TrackKind, ZhowProject};
 use zhow_project::{AssetResolution, scan_assets};
-use zhow_protocol::v1::VideoStatus;
+use zhow_protocol::v1::{VideoOutputStatus, VideoStatus};
 use zhow_timebase::TimelineTick;
 use zhow_video::{
     DecodeMessage, FrameDecision, FrameScheduler, GpuFrameTexture, GpuVideoBackend, VideoBackend,
-    VideoDecodeStream, spawn_video_decode,
+    VideoDecodeStream, linear_fade_opacity, spawn_video_decode,
 };
 
 const DECODE_QUEUE_FRAMES: usize = 12;
@@ -37,10 +37,13 @@ pub struct VideoController {
 #[derive(Clone)]
 struct VideoSourcePlan {
     path: PathBuf,
+    output_target_id: String,
     start_tick: i64,
     duration_tick: i64,
     source_in_tick: i64,
     playback_rate: f32,
+    fade_in_tick: i64,
+    fade_out_tick: i64,
 }
 
 struct ActiveVideoSource {
@@ -154,18 +157,31 @@ impl VideoController {
                         && track.enabled.unwrap_or(true)
                         && !track.muted.unwrap_or(false)
                 })
-                .flat_map(|track| track.clips.iter())
-                .filter_map(|clip| {
+                .flat_map(|track| {
+                    let output_target_id = track
+                        .video
+                        .as_ref()
+                        .map(|video| video.output_target_id.clone())
+                        .unwrap_or_else(|| "unassigned".into());
+                    track
+                        .clips
+                        .iter()
+                        .map(move |clip| (clip, output_target_id.clone()))
+                })
+                .filter_map(|(clip, output_target_id)| {
                     let path = match resolutions.get(&clip.asset_id)? {
                         AssetResolution::Ready(path) => path.clone(),
                         AssetResolution::Missing => return None,
                     };
                     Some(VideoSourcePlan {
                         path,
+                        output_target_id,
                         start_tick: clip.start_tick.get(),
                         duration_tick: clip.duration_tick.get(),
                         source_in_tick: clip.source_in_tick.get(),
                         playback_rate: clip.playback_rate,
+                        fade_in_tick: clip.fade_in_tick.get(),
+                        fade_out_tick: clip.fade_out_tick.get(),
                     })
                 })
                 .collect::<Vec<_>>();
@@ -239,8 +255,15 @@ impl VideoController {
                 && let FrameDecision::Present(frame) =
                     source.scheduler.present_due(TimelineTick::new(event_tick))
             {
+                let elapsed_tick = event_tick.saturating_sub(source.plan.start_tick);
+                let opacity = linear_fade_opacity(
+                    elapsed_tick,
+                    source.plan.duration_tick,
+                    source.plan.fade_in_tick,
+                    source.plan.fade_out_tick,
+                );
                 if let Some(gpu) = &self.gpu {
-                    match gpu.upload_rgb24(&frame) {
+                    match gpu.upload_rgb24_with_opacity(&frame, opacity) {
                         Ok(texture) => self.preview_texture = Some(texture),
                         Err(error) => {
                             self.gpu_upload_errors = self.gpu_upload_errors.saturating_add(1);
@@ -266,6 +289,17 @@ impl VideoController {
             .map(|source| source.scheduler.stats().queued_frames as u64)
             .sum();
         let preview = self.preview.as_ref();
+        let mut output_stats = HashMap::<String, (u64, u64)>::new();
+        for source in &self.sources {
+            let stats = source.scheduler.stats();
+            let entry = output_stats
+                .entry(source.plan.output_target_id.clone())
+                .or_default();
+            entry.0 = entry.0.saturating_add(stats.presented_frames);
+            entry.1 = entry
+                .1
+                .saturating_add(stats.dropped_frames.saturating_add(stats.rejected_frames));
+        }
         VideoStatus {
             backend: if self.backend.available {
                 self.gpu.as_ref().map_or_else(
@@ -297,6 +331,18 @@ impl VideoController {
             preview_height: preview.map_or(0, |frame| frame.height),
             fault: self.fault.clone(),
             gpu_upload_errors: self.gpu_upload_errors,
+            outputs: output_stats
+                .into_iter()
+                .map(
+                    |(output_target_id, (presented_frames, dropped_frames))| VideoOutputStatus {
+                        output_target_id: output_target_id.clone(),
+                        output_name: format!("Direct output {output_target_id}"),
+                        online: self.backend.available && self.gpu.is_some(),
+                        presented_frames,
+                        dropped_frames,
+                    },
+                )
+                .collect(),
         }
     }
 

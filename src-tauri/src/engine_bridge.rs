@@ -229,6 +229,17 @@ pub struct VideoStatusDto {
     preview_height: u32,
     fault: String,
     gpu_upload_errors: String,
+    outputs: Vec<VideoOutputStatusDto>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VideoOutputStatusDto {
+    output_target_id: String,
+    output_name: String,
+    online: bool,
+    presented_frames: String,
+    dropped_frames: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -661,6 +672,17 @@ impl From<VideoStatus> for VideoStatusDto {
             preview_height: status.preview_height,
             fault: status.fault,
             gpu_upload_errors: status.gpu_upload_errors.to_string(),
+            outputs: status
+                .outputs
+                .into_iter()
+                .map(|output| VideoOutputStatusDto {
+                    output_target_id: output.output_target_id,
+                    output_name: output.output_name,
+                    online: output.online,
+                    presented_frames: output.presented_frames.to_string(),
+                    dropped_frames: output.dropped_frames.to_string(),
+                })
+                .collect(),
         }
     }
 }

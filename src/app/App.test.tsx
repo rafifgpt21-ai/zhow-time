@@ -35,6 +35,17 @@ describe('App', () => {
     expect((await screen.findAllByText('House Open')).length).toBeGreaterThan(0);
     expect(screen.getByText('DMX safety boundary')).toBeVisible();
 
+    await user.keyboard('{Control>}2{/Control}');
+    expect(await screen.findByLabelText('Timeline follow mode')).toBeVisible();
+    expect(localStorage.getItem('zhowtime.workspace.v1')).toBe('timeline');
+
+    await user.click(screen.getByRole('button', { name: /ASSETS/ }));
+    expect(
+      await screen.findByText('Asset indexing is ready for imported media references.'),
+    ).toBeVisible();
+
+    await user.click(screen.getByRole('button', { name: /PLAYBACK/ }));
+
     const go = screen.getByRole('button', { name: 'GO' });
     await waitFor(() => expect(go).toBeEnabled());
     await user.click(go);

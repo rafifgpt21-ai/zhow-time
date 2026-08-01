@@ -89,6 +89,36 @@ pub struct PlaybackEvent {
     pub duration_tick: TimelineTick,
     pub next_action: NextAction,
     pub tracks: Vec<Track>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub markers: Vec<Marker>,
+    #[serde(rename = "loop", default, skip_serializing_if = "Option::is_none")]
+    pub loop_range: Option<LoopRange>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Marker {
+    pub id: Uuid,
+    pub name: String,
+    pub tick: TimelineTick,
+    pub color: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct LoopRange {
+    pub start_tick: TimelineTick,
+    pub end_tick: TimelineTick,
+    pub enabled_by_default: bool,
+    pub exit_quantization: LoopExitQuantization,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum LoopExitQuantization {
+    Immediate,
+    Beat,
+    Bar,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -150,48 +180,8 @@ pub struct MediaClip {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct VideoTrackSettings {
-    pub opacity: f32,
-    pub blend_mode: VideoBlendMode,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub output_id: Option<String>,
-    pub transform: VideoTransform,
-}
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum VideoBlendMode {
-    Normal,
-    Add,
-    Multiply,
-    Screen,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct VideoTransform {
-    pub position_x: f32,
-    pub position_y: f32,
-    pub scale_x: f32,
-    pub scale_y: f32,
-    pub rotation_degrees: f32,
-    pub crop: VideoCrop,
-    pub corner_pin: [NormalizedPoint; 4],
-}
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct VideoCrop {
-    pub left: f32,
-    pub top: f32,
-    pub right: f32,
-    pub bottom: f32,
-}
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct NormalizedPoint {
-    pub x: f32,
-    pub y: f32,
+    /// Stable physical output binding for this direct pass-through stream.
+    pub output_target_id: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -248,6 +238,17 @@ pub enum TrackKind {
 }
 
 impl ZhowProject {
+    pub fn validate_output_targets(&self) -> Result<(), ValidationError> {
+        for event in self
+            .event_groups
+            .iter()
+            .flat_map(|group| group.events.iter())
+        {
+            event.validate_output_targets()?;
+        }
+        Ok(())
+    }
+
     pub fn validate(&self) -> Result<(), ValidationError> {
         if self.schema_version != CURRENT_SCHEMA_VERSION {
             return Err(ValidationError::UnsupportedSchema(self.schema_version));
@@ -329,11 +330,33 @@ impl ZhowProject {
             }
             for event in &group.events {
                 ensure_unique(&mut ids, event.id)?;
+                event.validate_output_targets()?;
                 if invalid_name(&event.name) {
                     return Err(ValidationError::InvalidEvent(event.id));
                 }
                 if event.duration_tick <= TimelineTick::ZERO {
                     return Err(ValidationError::InvalidEventDuration(event.id));
+                }
+                for marker in &event.markers {
+                    ensure_unique(&mut ids, marker.id)?;
+                    if invalid_name(&marker.name)
+                        || marker.tick < TimelineTick::ZERO
+                        || marker.tick > event.duration_tick
+                        || marker.color.len() != 7
+                        || !marker.color.starts_with('#')
+                        || !marker.color[1..]
+                            .bytes()
+                            .all(|byte| byte.is_ascii_hexdigit())
+                    {
+                        return Err(ValidationError::InvalidMarker(marker.id));
+                    }
+                }
+                if let Some(loop_range) = &event.loop_range
+                    && (loop_range.start_tick < TimelineTick::ZERO
+                        || loop_range.end_tick <= loop_range.start_tick
+                        || loop_range.end_tick > event.duration_tick)
+                {
+                    return Err(ValidationError::InvalidLoopRange(event.id));
                 }
                 let tempo_track_count = event
                     .tracks
@@ -403,6 +426,9 @@ impl ZhowProject {
                             return Err(ValidationError::InvalidTrack(track.id));
                         }
                     }
+                    if track.kind == TrackKind::Video && track.video.is_none() {
+                        return Err(ValidationError::InvalidVideoTrack(track.id));
+                    }
                     if track.kind != TrackKind::Video && track.video.is_some() {
                         return Err(ValidationError::InvalidVideoTrack(track.id));
                     }
@@ -444,45 +470,8 @@ impl ZhowProject {
                         previous_clip_end = Some(end);
                     }
                     if let Some(video) = &track.video {
-                        let transform = &video.transform;
-                        let values = [
-                            video.opacity,
-                            transform.position_x,
-                            transform.position_y,
-                            transform.scale_x,
-                            transform.scale_y,
-                            transform.rotation_degrees,
-                            transform.crop.left,
-                            transform.crop.top,
-                            transform.crop.right,
-                            transform.crop.bottom,
-                        ];
-                        let crop_is_valid = [
-                            transform.crop.left,
-                            transform.crop.top,
-                            transform.crop.right,
-                            transform.crop.bottom,
-                        ]
-                        .iter()
-                        .all(|value| (0.0..=1.0).contains(value))
-                            && transform.crop.left + transform.crop.right < 1.0
-                            && transform.crop.top + transform.crop.bottom < 1.0;
-                        if values.iter().any(|value| !value.is_finite())
-                            || !(0.0..=1.0).contains(&video.opacity)
-                            || !(0.01..=32.0).contains(&transform.scale_x)
-                            || !(0.01..=32.0).contains(&transform.scale_y)
-                            || !crop_is_valid
-                            || transform.corner_pin.iter().any(|point| {
-                                !point.x.is_finite()
-                                    || !point.y.is_finite()
-                                    || !(-4.0..=4.0).contains(&point.x)
-                                    || !(-4.0..=4.0).contains(&point.y)
-                            })
-                            || !convex_quad(&transform.corner_pin)
-                            || video
-                                .output_id
-                                .as_ref()
-                                .is_some_and(|id| id.trim().is_empty() || id.len() > 260)
+                        if video.output_target_id.trim().is_empty()
+                            || video.output_target_id.chars().count() > 260
                         {
                             return Err(ValidationError::InvalidVideoTrack(track.id));
                         }
@@ -536,27 +525,29 @@ impl ZhowProject {
     }
 }
 
-fn invalid_name(value: &str) -> bool {
-    value.trim().is_empty() || value.chars().count() > 200
+impl PlaybackEvent {
+    pub fn validate_output_targets(&self) -> Result<(), ValidationError> {
+        let mut seen_targets = HashSet::new();
+        for track in &self.tracks {
+            if track.kind != TrackKind::Video {
+                continue;
+            }
+            let video = track
+                .video
+                .as_ref()
+                .ok_or(ValidationError::InvalidVideoTrack(track.id))?;
+            if !seen_targets.insert(video.output_target_id.as_str()) {
+                return Err(ValidationError::DuplicateVideoOutputTarget(
+                    video.output_target_id.clone(),
+                ));
+            }
+        }
+        Ok(())
+    }
 }
 
-fn convex_quad(points: &[NormalizedPoint; 4]) -> bool {
-    let mut sign = 0.0_f32;
-    for index in 0..4 {
-        let a = points[index];
-        let b = points[(index + 1) % 4];
-        let c = points[(index + 2) % 4];
-        let cross = (b.x - a.x) * (c.y - b.y) - (b.y - a.y) * (c.x - b.x);
-        if cross.abs() < f32::EPSILON {
-            return false;
-        }
-        if sign == 0.0 {
-            sign = cross.signum();
-        } else if cross.signum() != sign {
-            return false;
-        }
-    }
-    true
+fn invalid_name(value: &str) -> bool {
+    value.trim().is_empty() || value.chars().count() > 200
 }
 
 fn ensure_unique(ids: &mut HashSet<Uuid>, id: Uuid) -> Result<(), ValidationError> {
@@ -595,8 +586,10 @@ pub enum ValidationError {
     InvalidAudioTrack(Uuid),
     #[error("audio track {track_id} references missing or non-audio asset {asset_id}")]
     InvalidAudioTrackAsset { track_id: Uuid, asset_id: Uuid },
-    #[error("video track {0} has invalid composition or output settings")]
+    #[error("video track {0} has an invalid output binding")]
     InvalidVideoTrack(Uuid),
+    #[error("video output target {0} is assigned to more than one video track in the event")]
+    DuplicateVideoOutputTarget(String),
     #[error("media clip {0} has invalid timing, rate, fade, or asset reference")]
     InvalidMediaClip(Uuid),
     #[error("event {0} must contain at most one tempo track, serialized first")]
@@ -611,4 +604,64 @@ pub enum ValidationError {
     DuplicateId(Uuid),
     #[error("event {0} must have a positive duration")]
     InvalidEventDuration(Uuid),
+    #[error("marker {0} has invalid name, color, or event timing")]
+    InvalidMarker(Uuid),
+    #[error("event {0} has an invalid loop range")]
+    InvalidLoopRange(Uuid),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn video_track(id: u128, output_target_id: &str) -> Track {
+        Track {
+            id: Uuid::from_u128(id),
+            name: format!("Video {id}"),
+            kind: TrackKind::Video,
+            enabled: Some(true),
+            muted: Some(false),
+            locked: false,
+            audio: None,
+            tempo: None,
+            grid_policy: None,
+            clips: Vec::new(),
+            video: Some(VideoTrackSettings {
+                output_target_id: output_target_id.into(),
+            }),
+        }
+    }
+
+    #[test]
+    fn rejects_duplicate_video_output_targets() {
+        let event = PlaybackEvent {
+            id: Uuid::from_u128(10),
+            name: "Show cue".into(),
+            duration_tick: TimelineTick::new(1),
+            next_action: NextAction::Stop,
+            tracks: vec![video_track(11, "hdmi-1"), video_track(12, "hdmi-1")],
+            markers: Vec::new(),
+            loop_range: None,
+        };
+
+        assert_eq!(
+            event.validate_output_targets(),
+            Err(ValidationError::DuplicateVideoOutputTarget("hdmi-1".into()))
+        );
+    }
+
+    #[test]
+    fn accepts_one_video_track_per_output_target() {
+        let event = PlaybackEvent {
+            id: Uuid::from_u128(20),
+            name: "Two screens".into(),
+            duration_tick: TimelineTick::new(1),
+            next_action: NextAction::Stop,
+            tracks: vec![video_track(21, "hdmi-1"), video_track(22, "hdmi-2")],
+            markers: Vec::new(),
+            loop_range: None,
+        };
+
+        assert_eq!(event.validate_output_targets(), Ok(()));
+    }
 }

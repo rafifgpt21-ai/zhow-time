@@ -8,6 +8,13 @@ import projectSchema from '../../schemas/project-v2.schema.json';
 export const PROJECT_SCHEMA_VERSION = 2 as const;
 export const PROJECT_TICKS_PER_SECOND = 70_560_000n;
 
+export const VIDEO_OUTPUT_TARGETS = [
+  { id: 'display-1', label: 'HDMI 1 · Main LED' },
+  { id: 'display-2', label: 'HDMI 2 · Stage Backdrop' },
+  { id: 'display-3', label: 'Display 3' },
+  { id: 'display-4', label: 'Display 4' },
+] as const;
+
 export interface FrameRate {
   numerator: 24000 | 25000 | 30000 | 50000 | 60000;
   denominator: 1000 | 1001;
@@ -77,28 +84,7 @@ export interface MediaClip {
 }
 
 export interface VideoTrackSettings {
-  opacity: number;
-  blendMode: 'normal' | 'add' | 'multiply' | 'screen';
-  outputId?: string;
-  transform: {
-    positionX: number;
-    positionY: number;
-    scaleX: number;
-    scaleY: number;
-    rotationDegrees: number;
-    crop: {
-      left: number;
-      top: number;
-      right: number;
-      bottom: number;
-    };
-    cornerPin: [
-      { x: number; y: number },
-      { x: number; y: number },
-      { x: number; y: number },
-      { x: number; y: number },
-    ];
-  };
+  outputTargetId: string;
 }
 
 export interface TempoClip {
@@ -135,6 +121,22 @@ export interface PlaybackEvent {
   durationTick: string;
   nextAction: 'autoAdvance' | 'waitForGo' | 'loopEvent' | 'stop';
   tracks: ProjectTrack[];
+  markers?: Marker[];
+  loop?: LoopRange;
+}
+
+export interface Marker {
+  id: string;
+  name: string;
+  tick: string;
+  color: string;
+}
+
+export interface LoopRange {
+  startTick: string;
+  endTick: string;
+  enabledByDefault: boolean;
+  exitQuantization: 'immediate' | 'beat' | 'bar';
 }
 
 export interface EventGroup {
@@ -232,7 +234,10 @@ export function parseProject(source: string): ZhowProject {
     ]);
   }
 
-  const normalized = isRecord(value) && value.schemaVersion === 1 ? migrateProjectV1(value) : value;
+  const normalized =
+    isRecord(value) && value.schemaVersion === 1
+      ? migrateProjectV1(value)
+      : normalizeVideoOutputBindings(value);
   const issues = validateProject(normalized);
   if (issues.length > 0) {
     throw new ProjectValidationError(issues);
@@ -276,6 +281,38 @@ export function validateProject(value: unknown): ValidationIssue[] {
           path: `/eventGroups/${groupIndex}/events/${eventIndex}/durationTick`,
           message: 'Event duration must be positive',
         });
+      }
+      event.markers?.forEach((marker, markerIndex) => {
+        const markerPath = `${eventPath}/markers/${markerIndex}`;
+        addUniqueId(ids, marker.id, `${markerPath}/id`, issues);
+        const tick = BigInt(marker.tick);
+        if (
+          !marker.name.trim() ||
+          marker.name.length > 200 ||
+          tick < 0n ||
+          tick > BigInt(event.durationTick) ||
+          !/^#[0-9a-fA-F]{6}$/.test(marker.color)
+        ) {
+          issues.push({
+            path: markerPath,
+            message: 'Marker must have a valid name, color, and event-bounded tick',
+          });
+        }
+      });
+      if (event.loop) {
+        const start = BigInt(event.loop.startTick);
+        const end = BigInt(event.loop.endTick);
+        if (
+          start < 0n ||
+          end <= start ||
+          end > BigInt(event.durationTick) ||
+          !['immediate', 'beat', 'bar'].includes(event.loop.exitQuantization)
+        ) {
+          issues.push({
+            path: `${eventPath}/loop`,
+            message: 'Loop range must be ordered and bounded by the event',
+          });
+        }
       }
       const tempoTrackIndexes = event.tracks
         .map((track, index) => (track.type === 'tempo' ? index : -1))
@@ -346,11 +383,20 @@ export function validateProject(value: unknown): ValidationIssue[] {
             message: 'Video composition settings are valid only on video tracks',
           });
         }
-        if (track.video && !isConvexQuad(track.video.transform.cornerPin)) {
+        if (track.type === 'video' && !track.video) {
           issues.push({
-            path: `${trackPath}/video/transform/cornerPin`,
-            message: 'Corner pin must form a convex, non-self-intersecting quad',
+            path: `${trackPath}/video`,
+            message: 'Video tracks require a physical output target binding',
           });
+        }
+        if (track.video && track.type === 'video') {
+          const outputTargetId = track.video.outputTargetId.trim();
+          if (!outputTargetId) {
+            issues.push({
+              path: `${trackPath}/video/outputTargetId`,
+              message: 'Video tracks require a physical output target binding',
+            });
+          }
         }
         if ((track.clips?.length ?? 0) > 0 && !['audio', 'video'].includes(track.type)) {
           issues.push({
@@ -392,6 +438,20 @@ export function validateProject(value: unknown): ValidationIssue[] {
           }
           previousClipEnd = end;
         });
+        if (track.type === 'video' && track.video) {
+          const targetPath = `${trackPath}/video/outputTargetId`;
+          const targetId = track.video.outputTargetId;
+          const eventTargets = event.tracks
+            .slice(0, trackIndex)
+            .filter((candidate) => candidate.type === 'video' && candidate.video)
+            .map((candidate) => candidate.video?.outputTargetId);
+          if (eventTargets.includes(targetId)) {
+            issues.push({
+              path: targetPath,
+              message: `Output target ${targetId} is already assigned to another video track`,
+            });
+          }
+        }
         if (
           track.gridPolicy &&
           (track.gridPolicy.editSnap ||
@@ -589,25 +649,10 @@ export function createPhaseTwoDemoShow(project: ZhowProject): ZhowProject {
   });
 }
 
-export function createDefaultVideoSettings(): VideoTrackSettings {
-  return {
-    opacity: 1,
-    blendMode: 'normal',
-    transform: {
-      positionX: 0,
-      positionY: 0,
-      scaleX: 1,
-      scaleY: 1,
-      rotationDegrees: 0,
-      crop: { left: 0, top: 0, right: 0, bottom: 0 },
-      cornerPin: [
-        { x: 0, y: 0 },
-        { x: 1, y: 0 },
-        { x: 1, y: 1 },
-        { x: 0, y: 1 },
-      ],
-    },
-  };
+export function createDefaultVideoSettings(
+  outputTargetId: string = VIDEO_OUTPUT_TARGETS[0].id,
+): VideoTrackSettings {
+  return { outputTargetId };
 }
 
 export function missingAssets(project: ZhowProject): ProjectAsset[] {
@@ -716,16 +761,46 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-function isConvexQuad(points: VideoTrackSettings['transform']['cornerPin']): boolean {
-  let sign = 0;
-  for (let index = 0; index < 4; index += 1) {
-    const a = points[index];
-    const b = points[(index + 1) % 4];
-    const c = points[(index + 2) % 4];
-    const cross = (b.x - a.x) * (c.y - b.y) - (b.y - a.y) * (c.x - b.x);
-    if (!Number.isFinite(cross) || Math.abs(cross) < Number.EPSILON) return false;
-    if (sign === 0) sign = Math.sign(cross);
-    else if (Math.sign(cross) !== sign) return false;
-  }
-  return true;
+function normalizeVideoOutputBindings(value: unknown): unknown {
+  if (!isRecord(value) || !Array.isArray(value.eventGroups)) return value;
+  const project = structuredClone(value);
+  if (!isRecord(project)) return value;
+  const groups = toUnknownArray(project.eventGroups);
+  if (!groups) return value;
+  project.eventGroups = groups.map((group) => {
+    if (!isRecord(group)) return group;
+    const events = toUnknownArray(group.events);
+    if (!events) return group;
+    return {
+      ...group,
+      events: events.map((event) => {
+        if (!isRecord(event)) return event;
+        const tracks = toUnknownArray(event.tracks);
+        if (!tracks) return event;
+        const usedTargets = new Set<string>();
+        return {
+          ...event,
+          tracks: tracks.map((track) => {
+            if (!isRecord(track) || track.type !== 'video') return track;
+            const legacy = isRecord(track.video) ? track.video : {};
+            const requested =
+              typeof legacy.outputTargetId === 'string'
+                ? legacy.outputTargetId
+                : typeof legacy.outputId === 'string'
+                  ? legacy.outputId
+                  : '';
+            const fallback = VIDEO_OUTPUT_TARGETS.find((target) => !usedTargets.has(target.id));
+            const outputTargetId = requested || fallback?.id || `display-${usedTargets.size + 1}`;
+            usedTargets.add(outputTargetId);
+            return { ...track, video: { outputTargetId } };
+          }),
+        };
+      }),
+    };
+  });
+  return project;
+}
+
+function toUnknownArray(value: unknown): unknown[] | null {
+  return Array.isArray(value) ? value : null;
 }

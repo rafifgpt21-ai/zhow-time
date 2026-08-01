@@ -129,6 +129,15 @@ message VideoStatus {
   uint32 preview_height = 17;
   string fault = 18;
   uint64 gpu_upload_errors = 19;
+  repeated VideoOutputStatus outputs = 20;
+}
+
+message VideoOutputStatus {
+  string output_target_id = 1;
+  string output_name = 2;
+  bool online = 3;
+  uint64 presented_frames = 4;
+  uint64 dropped_frames = 5;
 }
 
 enum PlaybackAction {

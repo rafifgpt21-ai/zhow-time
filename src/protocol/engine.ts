@@ -111,6 +111,15 @@ export interface VideoStatus {
   previewHeight: number;
   fault: string;
   gpuUploadErrors: string;
+  outputs: VideoOutputStatus[];
+}
+
+export interface VideoOutputStatus {
+  outputTargetId: string;
+  outputName: string;
+  online: boolean;
+  presentedFrames: string;
+  droppedFrames: string;
 }
 
 export interface EngineSnapshot {

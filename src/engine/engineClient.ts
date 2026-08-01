@@ -429,6 +429,15 @@ function simulatedSnapshot(): EngineSnapshot {
       previewHeight: simulationProject?.meta.canvas.height ?? 1080,
       fault: '',
       gpuUploadErrors: '0',
+      outputs: [
+        {
+          outputTargetId: 'display-1',
+          outputName: 'WebView stage preview',
+          online: true,
+          presentedFrames: ((eventElapsedTick * 30n) / 70_560_000n).toString(),
+          droppedFrames: '0',
+        },
+      ],
     },
     devices: [
       {

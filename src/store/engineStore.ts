@@ -9,6 +9,14 @@ import type {
   EngineSnapshot,
   PlaybackCommandResult,
 } from '../protocol/engine';
+import {
+  setFadeIn as setClipFadeIn,
+  setFadeOut as setClipFadeOut,
+  splitClipAtPlayhead as splitTimelineClip,
+  trimClip as trimTimelineClip,
+  type TimelineSelection,
+} from '../domain/timeline';
+import type { ZhowProject } from '../domain/project';
 
 interface EngineStore {
   connection: EngineConnection;
@@ -18,6 +26,27 @@ interface EngineStore {
   audioInventory: AudioDeviceInventory | null;
   audioConfigurationResult: AudioConfigurationResult | null;
   audioTestToneResult: AudioTestToneResult | null;
+  trimClip: (
+    project: ZhowProject,
+    selection: TimelineSelection,
+    edge: 'start' | 'end',
+    playheadTick: bigint,
+  ) => ZhowProject;
+  splitClipAtPlayhead: (
+    project: ZhowProject,
+    selection: TimelineSelection,
+    playheadTick: bigint,
+  ) => ZhowProject;
+  setFadeIn: (
+    project: ZhowProject,
+    selection: TimelineSelection,
+    fadeInTick: bigint,
+  ) => ZhowProject;
+  setFadeOut: (
+    project: ZhowProject,
+    selection: TimelineSelection,
+    fadeOutTick: bigint,
+  ) => ZhowProject;
   applyEvent: (event: EngineEvent) => void;
   reset: () => void;
 }
@@ -30,6 +59,10 @@ const initialState = {
   audioInventory: null,
   audioConfigurationResult: null,
   audioTestToneResult: null,
+  trimClip: trimTimelineClip,
+  splitClipAtPlayhead: splitTimelineClip,
+  setFadeIn: setClipFadeIn,
+  setFadeOut: setClipFadeOut,
 };
 
 export const useEngineStore = create<EngineStore>((set) => ({

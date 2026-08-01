@@ -4,8 +4,8 @@
 
 | Field | Value |
 | --- | --- |
-| Status | Active implementation specification |
-| Document version | 1.1 |
+| Status | Active implementation specification; live playout refactor in progress |
+| Document version | 1.2 |
 | Product target | Professional live performance and event playback |
 | Initial platform | Windows 10/11 x64 |
 | Application shell | Tauri v2, React, TypeScript |
@@ -36,6 +36,29 @@ This document is the canonical product and technical design. It refines the orig
 8. **Defaults favor live safety.** Potentially destructive operations are guarded, while normal `GO`, pause, and navigation remain fast.
 
 ## 3. Goals and Non-Goals
+
+### 3.0 Live playout refactor directive
+
+ZhowTime is a live event playout and DAW-style audio control system, not a general-purpose NLE.
+The authoring model deliberately moves creative compositing and screen mapping to dedicated video
+servers or switchers. Within one event, a physical `OutputTarget` owns at most one `VideoTrack`:
+
+```text
+Video Track: Main LED      -> HDMI 1 / display-1
+Video Track: Stage Backdrop -> HDMI 2 / display-2
+Audio Tracks: Click, FOH, Dialog -> independent output buses
+```
+
+Video clips are destructive-free cue edits only: trim in/out, split at the playhead, and linear
+fade-in/fade-out envelopes. Blend modes, multi-layer compositing, spatial transforms, corner pins,
+keyframed video properties, and picture-in-picture are intentionally absent from the project model.
+Audio remains independently routable, sample-accurate, and DAW-like with per-track gain, pan,
+solo/mute, meters, and output-bus routing.
+
+The live UI uses a Resolve-inspired charcoal workstation palette: `#121212` application background,
+`#1E1E1E` panels, cyan `#00D2FF` for playhead/output selection, amber `#E08B26` for active
+transport, red `#E53935` for mute/fault, and yellow `#FBC02D` for solo. Controls are flat and
+borderless; status is still conveyed with text, icons, and state labels rather than color alone.
 
 ### 3.1 Goals
 
@@ -153,7 +176,7 @@ Built-in presets are:
 - **Programming:** timeline dominant, browser and inspector visible.
 - **Lighting:** fixture browser, patch, automation, and universe monitor emphasized.
 - **Audio:** arrangement, mixer, routing, and meters emphasized.
-- **Video Mapping:** stage preview, outputs, transform, and mapping inspector emphasized.
+- **Video Outputs:** stage preview, physical targets, and output-health inspector emphasized.
 - **Compact Laptop:** one side dock at a time with keyboard toggles.
 
 Panel geometry and visibility are stored per user, not in the show file. `Reset Workspace` always
@@ -300,7 +323,10 @@ The workspace contains:
 
 - Time ruler with timecode, bars/beats, samples, or seconds display.
 - Virtualized track list with stable ordering and fixed track headers.
-- An optional structural Tempo Track pinned above video, audio, DMX automation, and command tracks.
+- A video-output region above the audio region. Each row is labeled with its physical
+  `OutputTarget`; a target may appear exactly once per event.
+- A DAW audio region with per-track gain, pan, solo/mute, dB meters, and output-bus routing.
+- An optional structural Tempo Track pinned above the content regions.
 - Playhead, selection range, loop range, markers, and punch/preview range.
 - Persistent snap, grid-visibility, per-track quantize, ripple, and zoom controls.
 - Contextual inspector for event, track, clip, keyframe, fixture, and command properties.
@@ -310,10 +336,11 @@ The workspace contains:
 Editing operations include:
 
 - Move, trim, split, duplicate, delete, mute, solo, lock, group, and range selection.
+- Video cue edits are limited to trim in/out, split/cut, and linear fade envelopes. Screen mapping
+  and compositing are delegated to the assigned output hardware.
 - Ripple behavior as an explicit visible toggle, off by default.
 - Keyframe interpolation: step, linear, and cubic Bezier.
 - Audio gain, pan, fades, routing, and optional EQ.
-- Video transform, crop, opacity, blend mode, four-corner mapping, and output assignment.
 - DMX values by fixture attribute rather than only raw channel.
 - OSC, MIDI, and allowlisted UDP commands.
 
@@ -399,6 +426,126 @@ Shortcuts are remappable. MIDI and OSC inputs can be mapped to commands through 
   timeline/loop, next action, warnings, and output meters simultaneously.
 - Initial workspace switching target is below 100 ms with no engine interruption.
 
+### 5.7 Approved DAW/NLE interaction contract
+
+This section is the authoritative merge of the detailed UX/UI/QOL plan into the product design. It
+applies to Playback, Timeline, and Assets and resolves the rough area-placement sketch into concrete
+behavior. The interface must remain dense and production-oriented without allowing inspection or
+ordinary editing gestures to change live output accidentally.
+
+#### Persistent borderless frame and workspace ownership
+
+- The desktop app uses a 34 px borderless custom title bar with native minimize, maximize/restore,
+  close, drag, double-click maximize, resize, Snap, taskbar, and multi-monitor behavior where the
+  platform permits it. Project title, dirty state, safety mode, output-arm state, engine health, and
+  window controls remain visible in the chrome.
+- `PLAYBACK`, `TIMELINE`, and `ASSETS` are persistent primary workspace tabs. `F5`/`Ctrl+1`,
+  `F6`/`Ctrl+2`, and `F7`/`Ctrl+3` switch them without stopping transport or changing the live,
+  staged, or inspected event. The last workspace and user layout preferences are local preferences,
+  not portable project data.
+- Workspace controls are truthful: a visible enabled control performs its labeled action, a disabled
+  control explains why, and a control with no implemented deterministic behavior is not presented as
+  functional.
+
+#### Playback workspace placement and separation
+
+The Playback workspace follows this fixed vertical hierarchy:
+
+1. Full-width event-group tabs.
+2. A horizontally scrolling event-block strip. Every block has separate, non-overlapping
+   `PLAY/STAGE` and `INSPECT` hit regions.
+3. A full-width playback-control, telemetry, active-event ruler, marker, loop, and playhead band.
+4. A lower work area with the event inspector and mixer on the left and permanently identified
+   `PROGRAM / LIVE` and `PREVIEW / INSPECT` viewers stacked on the right.
+
+Inspecting an event changes only inspection state. It never stages, launches, seeks Program, changes
+the live event, or recalls that event's draft mix. Activating `PLAY/STAGE` on an unstaged event stages
+it; activating the already-staged event or the dedicated `GO` command launches it. `Enter` is the
+explicit GO shortcut. Space defaults to no output action in Live Mode and may pause/resume only in a
+clearly identified rehearsal context.
+
+Program position is engine-owned and amber. Preview/edit position is UI-owned and cyan. When both
+refer to the same event they remain independently visible and labeled. Program is read-only; the
+Preview viewer is muted and may inspect media without claiming to be the engine's composited output.
+
+#### Event-scoped mixer and pinned global Master
+
+- The event-channel section is rebuilt from the inspected event's audio tracks in stable track order.
+  Gain, pan, mute, lock, routing labels, meters, and faults belong to those event tracks and update
+  only that event draft.
+- Switching inspection between events must not stage an event, recall its mix onto Program, or move
+  either live transport or preview unless the user explicitly seeks Preview.
+- When inspection differs from Live, the mixer identifies both and provides `FOLLOW LIVE` as an
+  inspection action only.
+- The global Master is project state, is outside the event-channel scroller, stays pinned on the
+  right, and remains visible even for events with zero audio tracks. Its width, identity, master
+  level, output device, stereo meters, health, and fault state do not reset or reorder between events.
+- Locked tracks make event gain, pan, and mute read-only while keeping Unlock available. Solo remains
+  disabled until deterministic solo-bus routing exists.
+
+#### Timeline preview, viewport, and direct manipulation
+
+- Timeline Preview is a local, muted transport isolated from live output. Space toggles Preview;
+  J/K/L provide reverse, pause, and forward shuttle with visible rate; Left/Right step a frame;
+  Shift+Left/Right navigate edit points; I/O set the temporary preview range. Stage, GO Live, Stop
+  Live, Preview, Pause Preview, and Stop Preview remain separate commands.
+- The timeline provides pointer-anchored Ctrl+wheel zoom, Fit, horizontal scroll, and Off/Page/
+  Continuous follow modes. Manual scroll or edit suspends Follow instead of fighting the operator.
+  The ruler, markers, authored loop range, preview range, cyan edit/preview cursor, and amber live
+  playhead retain distinct semantics.
+- Clip dragging uses a movement threshold, pointer capture, a live ghost, signed delta readout,
+  snapping through the shared timeline command path, Escape cancellation, and one atomic commit on
+  pointer release. Move and both trim edges enforce event bounds, source bounds, lock state, and
+  overlap validation.
+- Selection supports single selection and Ctrl-toggle multi-selection. Right-clicking a member of an
+  existing multi-selection preserves it. Split, duplicate, and delete use the same validated domain
+  operations as toolbar or keyboard commands, and Undo/Redo stores complete draft transactions.
+- Track header mute and gain are controlled draft values. Lock is enforced in the domain, output bus
+  configuration points to Audio Setup, and nonfunctional Solo is visibly disabled with an explanation.
+
+#### Clip and asset visualization
+
+- Audio clips display real decoded, source-accurate min/max waveform peaks with multiple resolution
+  levels and channel separation. The visible interval accounts for source IN, duration, and playback
+  rate; trim changes reuse peaks instead of regenerating the entire source.
+- Video clips display decoded source-frame filmstrips at bounded screen-space density. The visible
+  thumbnails are mapped through source IN and playback rate, preserve aspect ratio, and fall back to
+  explicit analyzing, paused, missing, or decoder-fault states rather than fake imagery.
+- Waveform and thumbnail jobs use bounded caches keyed by stable asset identity and version data.
+  Analysis yields to armed/live output, reports faults without blocking editing, and can be cleared
+  or rebuilt from an Asset context menu. Persistent native cache storage and prioritized worker jobs
+  remain the scaling path for large shows.
+- Asset rows expose inspection, relink, path copy, and cache rebuild actions. Missing media remains
+  identifiable and relinkable from both Assets and clip context.
+
+#### Context-menu and right-click contract
+
+Right-click is purposeful and never performs a command merely by opening a menu. Clip, track, ruler,
+marker, event, and asset targets build menus from their exact type, selection, lock state, safety
+mode, and available command paths. Live-incidental menus never contain GO, output arm, blackout, or
+STOP ALL. Destructive actions are separated and name their scope.
+
+Non-actionable empty space is a true no-op: no custom menu, browser menu, selection change, seek,
+toast, or undo entry. Text-entry controls may retain ordinary editing behavior. A menu with no
+executable action renders nothing. Menus remain inside the window, focus the first valid command,
+support Arrow keys, Home, End, Enter, Escape, and outside-click dismissal, and close after execution.
+
+#### QOL, accessibility, and performance baseline
+
+- Workspace state persists locally and failures to save a convenience preference never block show
+  operation. Reduced-motion preferences disable nonessential transitions.
+- Every state uses text plus shape/border/icon treatment rather than color alone. All icon-only and
+  window controls have accessible names; compact labels expose full meaning through tooltips.
+- Keyboard handlers ignore text inputs, text areas, selects, and editable content. Escape cancels
+  transient editing/menu/drag state and is never an alias for Stop All or application close.
+- Dense surfaces use containment and bounded visual caches. High-rate engine playhead telemetry is
+  visually smoothed without making React the clock owner. Event virtualization, track
+  virtualization, native background media analysis, persistent caches, and layered canvas rendering
+  are required before the documented 10,000-event/100-track scale gate.
+- The minimum desktop window is 960x640 for the current implementation. Below the full production
+  layout size, secondary telemetry and preflight detail collapse before event actions, transport,
+  viewer identity, or the pinned Master become unusable.
+
 ## 6. System Architecture
 
 ### 6.1 Process model
@@ -411,7 +558,7 @@ flowchart TB
     SHELL["Tauri Core<br/>permissions, files, lifecycle, IPC adapter"]
     ENGINE["zhow-engine process<br/>scheduler and live state owner"]
     AUDIO["Audio engine<br/>decode, mix, route"]
-    VIDEO["Video engine<br/>decode, composite, stage outputs"]
+    VIDEO["Video engine<br/>decode, direct output streams"]
     DMX["DMX engine<br/>merge and transmit"]
     CONTROL["Control engine<br/>OSC, MIDI, allowlisted UDP"]
     STORE["Project files, cache, logs"]
@@ -552,7 +699,7 @@ Use a Cargo workspace for all Rust packages. Commit lockfiles for deterministic 
 | Frontend tests | Vitest + Testing Library | Test behavior and accessibility, not implementation details |
 | Desktop E2E | Tauri-supported WebDriver tooling | Pair with direct engine integration tests |
 
-WebGPU is used for the dense timeline and native `wgpu` stage composition, but the two renderers do not share a device or assume cross-process texture pointers. The timeline renderer receives a compact visible-scene description; React renders surrounding controls rather than thousands of clip DOM nodes.
+WebGPU is used for the dense timeline and native `wgpu` direct pass-through output, but the two renderers do not share a device or assume cross-process texture pointers. The timeline renderer receives a compact visible-scene description; React renders surrounding controls rather than thousands of clip DOM nodes.
 
 The frontend must run with TypeScript `strict`, exhaustive discriminated-union checks, lint rules for floating promises, and no unchecked `any` at IPC boundaries.
 
@@ -924,9 +1071,15 @@ Responsibilities:
 - Decode using FFmpeg-compatible demux/decode integration.
 - Prefer supported hardware decode but retain a software fallback.
 - Upload frames to GPU textures.
-- Composite layers, opacity, transforms, blends, crop, and corner mapping.
+- Present one decoded stream directly to each assigned physical output target.
+- Apply only linear clip fade envelopes; no video blend modes, transforms, masks, or layers exist in
+  the runtime plan.
 - Present to one or more borderless stage-output windows.
 - Provide a reduced-rate UI preview.
+
+The project invariant is one `VideoTrack` per `OutputTarget` within an event. Multi-screen playback
+uses multiple output targets and multiple direct tracks; it never uses multiple layers on one target.
+Dedicated switchers and media servers remain responsible for compositing, mapping, and graphics.
 
 Stage output windows belong to `zhow-engine`, not the WebView. This lets output continue during a frontend reload.
 
@@ -951,12 +1104,14 @@ Phase 4 implementation contract:
   dropped-frame telemetry; it must never create back-pressure on the audio callback.
 - The frame scheduler presents the newest due frame from the audio-derived event tick, drops older
   due frames, and retains future frames for pre-roll.
-- CPU composition remains the deterministic reference path for tests. The production path uploads the
-  same validated frames and corner geometry to GPU textures.
+- The direct pass-through frame path remains the deterministic reference path for tests. The
+  production path uploads the same validated frame to the target-specific GPU output with no
+  compositing pass.
 - The WebView preview is muted and reduced-priority. It may be paused or degraded without affecting
   the engine-owned playback plan.
-- A missing FFmpeg sidecar, unresolved media file, folded corner quad, ambiguous display identity, or
-  missing assigned stage display is explicit preflight state. None may silently select another output.
+- A missing FFmpeg sidecar, unresolved media file, duplicate output binding, ambiguous display
+  identity, or missing assigned stage display is explicit preflight state. None may silently select
+  another output.
 - Audio-only projects remain usable without FFmpeg. FFmpeg becomes a blocking Live Mode requirement
   only when the loaded project contains video media.
 
@@ -978,9 +1133,10 @@ can be exercised with real authored events:
 - Keep the timeline dense: fixed track headers, horizontally zoomable lanes, no ornamental whitespace,
   compact numeric inspection, and direct transport/stage/arm actions.
 
-Phase 5 still owns advanced authoring: virtualized very-large timelines, multi-selection, ripple/slip,
-undo/redo history, markers, automation/keyframe curves, loop editing, Musical Anchor rebasing, and
-atomic safe-apply of a compiled plan.
+The first Phase 5 editor slice now provides event-local markers, authored loop ranges, additive
+multi-selection, and bounded undo/redo history. Phase 5 still owns the advanced authoring that
+remains: virtualized very-large timelines, ripple/slip editing, automation/keyframe curves, Musical
+Anchor rebasing, quantized loop exits, and atomic safe-apply of a compiled plan.
 
 ### 9.3 DMX engine
 
@@ -1243,10 +1399,8 @@ interface TempoClip {
 
 interface VideoTrack extends BaseTrack {
   type: "video";
-  outputId: string;
-  blendMode: "normal" | "add" | "multiply" | "screen";
+  outputTargetId: string;
   clips: VideoClip[];
-  opacity: AutomationCurve;
 }
 
 interface MediaClip {
@@ -1263,24 +1417,11 @@ interface MediaClip {
 interface VideoClip {
   id: string;
   assetId: string;
-  timeline: TimeRange;
-  musicalAnchor?: MusicalAnchor;
+  startTick: TimelineTick;
+  durationTick: TimelineTick;
   sourceInTick: TimelineTick;
-  playbackRateNumerator: number;
-  playbackRateDenominator: number;
-  transform: {
-    positionX: number;
-    positionY: number;
-    scaleX: number;
-    scaleY: number;
-    rotationDegrees: number;
-    cornerPin?: [
-      { x: number; y: number },
-      { x: number; y: number },
-      { x: number; y: number },
-      { x: number; y: number }
-    ];
-  };
+  fadeInTick: TimelineTick;
+  fadeOutTick: TimelineTick;
 }
 
 interface AudioTrack extends BaseTrack {
@@ -1880,9 +2021,9 @@ Each phase ends in a demonstrable vertical slice and automated tests.
 
 ### Phase 4 — video engine
 
-- Add decode, pre-roll, software fallback, GPU upload, and composition.
+- Add decode, pre-roll, software fallback, GPU upload, and direct pass-through output streams.
 - Add native stage windows.
-- Add video track controls and four-corner mapping.
+- Add video track controls with mandatory one-track-per-output-target validation.
 - Add output identity checks and reduced-rate UI preview.
 - Add AV sync and dropped-frame tests.
 - Pull forward the usable media-timeline baseline: audio/video import, typed clip placement, dense
@@ -1896,7 +2037,7 @@ workload maintains audio integrity while reporting video degradation correctly.
 ### Phase 5 — timeline editor and loop logic
 
 - Scale the Phase 4 editor to virtualized/canvas rendering for very large shows.
-- Add multi-selection, ripple/slip editing, markers, automation/keyframes, and undo/redo.
+- Add multi-selection, ripple/slip editing, markers, audio automation/keyframes, and undo/redo.
 - Add the pinned event-local Tempo Track, multiple editable Tempo Clips, projected grid islands,
   free-time fallback, per-track Grid Policies, Musical Anchors, and quantized loop exits.
 - Add simulated automation curves and command cues using the same adapter-neutral plan model that
@@ -1943,6 +2084,7 @@ workload maintains audio integrity while reporting video degradation correctly.
 | ADR-009 | Native engine-owned stage windows | Video survives frontend reload |
 | ADR-010 | Fixture-attribute DMX model | Portable editing and correct merge semantics |
 | ADR-011 | Event-local Tempo Track with bounded Tempo Clips | Supports multiple tempo regions and explicit free-time gaps without leaking musical state across the project |
+| ADR-012 | One direct video track per physical output target | Deterministic playout, bounded GPU work, and explicit multi-screen routing; compositing belongs to dedicated stage hardware |
 
 Each decision should receive a short record in `docs/adr/` when implementation begins, including rejected alternatives and consequences.
 

@@ -119,6 +119,7 @@ struct PlanEvent {
     id: Uuid,
     duration: TimelineTick,
     next_action: NextAction,
+    loop_range: Option<(TimelineTick, TimelineTick)>,
 }
 
 #[derive(Debug)]
@@ -176,6 +177,11 @@ impl PlaybackMachine {
                         id: event.id,
                         duration: event.duration_tick,
                         next_action: event.next_action,
+                        loop_range: event
+                            .loop_range
+                            .as_ref()
+                            .filter(|loop_range| loop_range.enabled_by_default)
+                            .map(|loop_range| (loop_range.start_tick, loop_range.end_tick)),
                     })
                     .collect(),
             })
@@ -237,6 +243,16 @@ impl PlaybackMachine {
                 self.stop();
                 break;
             };
+            if let Some((loop_start, loop_end)) = event.loop_range {
+                let until_loop_end = loop_end - self.event_elapsed_tick;
+                if remaining < until_loop_end {
+                    self.event_elapsed_tick = self.event_elapsed_tick + remaining;
+                    break;
+                }
+                remaining = remaining - until_loop_end;
+                self.event_elapsed_tick = loop_start;
+                continue;
+            }
             let until_end = event.duration - self.event_elapsed_tick;
             if remaining < until_end {
                 self.event_elapsed_tick = self.event_elapsed_tick + remaining;
@@ -434,7 +450,10 @@ impl PlaybackMachine {
 
 #[cfg(test)]
 mod tests {
-    use zhow_domain::{Canvas, EventGroup, PlaybackEvent, ProjectMeta, ProjectSettings};
+    use zhow_domain::{
+        Canvas, EventGroup, LoopExitQuantization, LoopRange, PlaybackEvent, ProjectMeta,
+        ProjectSettings,
+    };
     use zhow_timebase::{FrameRate, PROJECT_TICKS_PER_SECOND};
 
     use super::*;
@@ -446,6 +465,8 @@ mod tests {
             duration_tick: TimelineTick::new(PROJECT_TICKS_PER_SECOND),
             next_action,
             tracks: Vec::new(),
+            markers: Vec::new(),
+            loop_range: None,
         }
     }
 
@@ -563,5 +584,26 @@ mod tests {
         assert!(!machine.apply(command(2, PlaybackCommandKind::Go)).accepted);
         machine.apply(command(3, PlaybackCommandKind::SetArmed(true)));
         assert!(machine.apply(command(4, PlaybackCommandKind::Go)).accepted);
+    }
+
+    #[test]
+    fn enabled_loop_range_wraps_at_the_authored_boundary() {
+        let mut looping = event("Loop range", NextAction::Stop);
+        looping.loop_range = Some(LoopRange {
+            start_tick: TimelineTick::new(PROJECT_TICKS_PER_SECOND / 4),
+            end_tick: TimelineTick::new(PROJECT_TICKS_PER_SECOND / 2),
+            enabled_by_default: true,
+            exit_quantization: LoopExitQuantization::Immediate,
+        });
+        let mut machine = PlaybackMachine::default();
+        machine.load_project(&project(vec![looping]));
+        machine.apply(command(1, PlaybackCommandKind::Go));
+        machine.advance(TimelineTick::new(PROJECT_TICKS_PER_SECOND * 3 / 4));
+
+        assert_eq!(
+            machine.snapshot().event_elapsed_tick,
+            TimelineTick::new(PROJECT_TICKS_PER_SECOND / 4)
+        );
+        assert_eq!(machine.snapshot().transport, TransportState::Playing);
     }
 }

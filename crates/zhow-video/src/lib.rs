@@ -6,7 +6,7 @@ mod media;
 mod output;
 mod scheduler;
 
-pub use compositor::{BlendMode, Compositor, CornerPin, Layer, NormalizedPoint};
+pub use compositor::{Compositor, linear_fade_opacity};
 pub use gpu::{GpuFrameTexture, GpuVideoBackend};
 pub use media::{
     DecodeMessage, VideoBackend, VideoDecodeStream, VideoFrame, VideoProbe, probe_video,

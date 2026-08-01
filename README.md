@@ -2,13 +2,14 @@
 
 ZhowTime is a Windows-first show-control application for synchronized audio, video, DMX, and
 external control cues. Phase 0 foundations, Phase 1 project data, Phase 2 playback, the Phase 3
-audio engine, and the Phase 4 media-timeline/video foundation are implemented.
+audio engine, the Phase 4 media-timeline/video foundation, and the first Phase 5 timeline-editor
+slice are implemented.
 
 Phase 4 currently includes multi-file audio/video import, editable event media clips, audio clip
-timing/rate/fades, bounded FFmpeg video decode, frame scheduling/drop telemetry, deterministic
-composition, corner mapping validation, output identity safety, and a muted desktop preview. Native
-video decoding requires `ffmpeg.exe` beside `zhow-engine.exe` or available on `PATH`; absence is
-reported explicitly and only blocks projects that actually contain video.
+timing/rate/fades, bounded FFmpeg video decode, frame scheduling/drop telemetry, direct pass-through
+output streams, output identity safety, and a muted desktop preview. Native video decoding requires
+`ffmpeg.exe` beside `zhow-engine.exe` or available on `PATH`; absence is reported explicitly and only
+blocks projects that actually contain video.
 
 For a development build, run `pnpm video:setup` once to download only the FFmpeg sidecar into the
 Cargo target directory. This is an explicit setup action; ZhowTime never downloads executables while
@@ -39,6 +40,8 @@ The full product and architecture specification is in [design.md](./design.md).
 - Deterministic engine-owned playback state machine with auto-advance, wait-for-GO, loop, and stop.
 - Idempotent operator commands with stable IDs and monotonic sequence telemetry.
 - Compact horizontal event chain with independent live and staged selections.
+- Phase 5 timeline slice with event-local markers, authored loop ranges, Shift multi-selection, and
+  bounded undo/redo history.
 - Edit, Rehearsal, and guarded Live modes with explicit simulated-output arming.
 - CPAL/WASAPI output with explicit arming, a wait-free callback queue, multichannel matrix routing,
   atomic metering, underflow telemetry, and device-fault pause behavior.
@@ -119,6 +122,9 @@ src-tauri/                 Tauri shell and engine bridge
   Live Mode gets a separate configurable policy in Phase 7.
 - The browser development build emulates project persistence with local storage. Atomic filesystem
   saves, native file dialogs, complete asset packaging, and folder import are desktop-only.
+- Advanced Phase 5 authoring remains in progress: very-large-show virtualization, ripple/slip editing,
+  automation/keyframe curves, Musical Anchors, quantized beat/bar loop exits, simulated command cues,
+  and compiled-plan atomic apply are not yet complete.
 
-See [docs/phase-3-status.md](./docs/phase-3-status.md) for the current implementation and
+See [docs/phase-5-status.md](./docs/phase-5-status.md) for the current implementation and
 verification record.

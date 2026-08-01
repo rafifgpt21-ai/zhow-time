@@ -3,7 +3,7 @@
 
 :root {
   color: #d7dde3;
-  background: #111418;
+  background: #121212;
   font-family:
     Inter,
     'Segoe UI',
@@ -15,21 +15,31 @@
   font-size: 13px;
   font-synthesis: none;
   text-rendering: optimizeLegibility;
-  --bg: #111418;
-  --panel-0: #15191e;
-  --panel-1: #1a1f25;
-  --panel-2: #20262d;
-  --panel-3: #29313a;
-  --line: #313943;
-  --line-soft: #252c34;
-  --text: #d7dde3;
-  --muted: #8d99a5;
-  --accent: #42c9bb;
-  --accent-strong: #52dfcf;
-  --accent-bg: #173b39;
-  --warning: #e8a64a;
-  --fault: #ef6672;
-  --selection: #244b59;
+  --bg-app: #121212;
+  --bg-panel: #1e1e1e;
+  --bg-surface: #282828;
+  --bg-hover: #353535;
+  --accent-teal: #00d2ff;
+  --accent-amber: #e08b26;
+  --accent-red: #e53935;
+  --accent-yellow: #fbc02d;
+  --text-primary: #e1e1e1;
+  --text-muted: #888888;
+  --bg: var(--bg-app);
+  --panel-0: #171717;
+  --panel-1: var(--bg-panel);
+  --panel-2: var(--bg-surface);
+  --panel-3: var(--bg-hover);
+  --line: #3a3a3a;
+  --line-soft: #2a2a2a;
+  --text: var(--text-primary);
+  --muted: var(--text-muted);
+  --accent: var(--accent-teal);
+  --accent-strong: #5de0ff;
+  --accent-bg: #103c49;
+  --warning: var(--accent-amber);
+  --fault: var(--accent-red);
+  --selection: #123f4d;
   color-scheme: dark;
 }
 
@@ -61,16 +71,16 @@ select {
 
 button {
   min-height: 26px;
-  border: 1px solid var(--line);
+  border: none !important;
   border-radius: 3px;
   background: var(--panel-2);
+  box-shadow: none !important;
   cursor: pointer;
   padding: 3px 9px;
 }
 
 button:hover:not(:disabled) {
-  border-color: #4d5965;
-  background: var(--panel-3);
+  background: var(--bg-hover);
 }
 
 button:focus-visible,
@@ -83,6 +93,60 @@ select:focus-visible {
 button:disabled {
   cursor: default;
   opacity: 0.45;
+}
+
+.context-menu {
+  position: fixed;
+  z-index: 200;
+  display: grid;
+  width: 230px;
+  max-height: min(420px, calc(100vh - 16px));
+  overflow: auto;
+  border: 1px solid #505a63;
+  box-shadow: 0 12px 34px rgb(0 0 0 / 48%);
+  background: #1b2025;
+  padding: 4px;
+}
+
+.context-menu > header {
+  overflow: hidden;
+  height: 23px;
+  color: var(--muted);
+  font-size: 8px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  line-height: 23px;
+  padding: 0 6px;
+  text-overflow: ellipsis;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.context-menu > button {
+  display: grid;
+  width: 100%;
+  min-height: 26px;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  border-radius: 0;
+  background: transparent;
+  font-size: 10px;
+  padding: 4px 7px;
+  text-align: left;
+}
+
+.context-menu > button.separated {
+  margin-top: 4px;
+  border-top: 1px solid var(--line) !important;
+}
+
+.context-menu > button.danger {
+  color: #ff9da5;
+}
+
+.context-menu > button small {
+  color: var(--muted);
+  font-size: 7px;
 }
 
 input,
@@ -99,8 +163,142 @@ select {
   display: grid;
   width: 100%;
   height: 100%;
-  grid-template-rows: 29px 39px minmax(0, 1fr) 22px;
+  grid-template-rows: 34px minmax(0, 1fr) 22px;
+  border: 1px solid #30363d;
   background: var(--bg);
+}
+
+.app-titlebar {
+  position: relative;
+  display: grid;
+  min-width: 0;
+  grid-template-columns: minmax(230px, 1fr) auto minmax(350px, 1fr) auto;
+  align-items: stretch;
+  border-bottom: 1px solid #080a0c;
+  background: #161a1f;
+  user-select: none;
+}
+
+.titlebar-project,
+.titlebar-runtime,
+.titlebar-workspaces,
+.window-controls {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+}
+
+.titlebar-project {
+  gap: 8px;
+  overflow: hidden;
+  padding: 0 9px;
+}
+
+.titlebar-project strong {
+  color: #f0f4f7;
+  font-size: 12px;
+}
+
+.titlebar-project > span {
+  overflow: hidden;
+  color: #a4adb5;
+  font-size: 10px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.titlebar-project > i {
+  flex: none;
+  color: var(--muted);
+  font-size: 7px;
+  font-style: normal;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+}
+
+.titlebar-project > .titlebar-dirty {
+  color: var(--warning);
+}
+
+.titlebar-workspaces {
+  align-self: stretch;
+}
+
+.titlebar-workspaces button {
+  position: relative;
+  min-width: 104px;
+  height: 33px;
+  border-radius: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+}
+
+.titlebar-workspaces button[aria-pressed='true'] {
+  background: #202830;
+  color: #f2f7fa;
+}
+
+.titlebar-workspaces button[aria-pressed='true']::after {
+  position: absolute;
+  height: 2px;
+  background: var(--accent);
+  content: '';
+  inset: auto 10px 0;
+}
+
+.titlebar-workspaces button span {
+  margin-left: 6px;
+  color: #83dff3;
+  font-size: 8px;
+}
+
+.titlebar-runtime {
+  justify-content: flex-end;
+  gap: 8px;
+  overflow: hidden;
+  padding: 0 8px;
+  color: var(--muted);
+  font-size: 8px;
+  text-transform: uppercase;
+}
+
+.titlebar-runtime > span {
+  white-space: nowrap;
+}
+
+.titlebar-mode {
+  border: 1px solid var(--line);
+  padding: 2px 5px;
+}
+
+.titlebar-mode.mode-live,
+.titlebar-output.armed {
+  border-color: #9b3f49;
+  background: #54242a;
+  color: #ffd4d7;
+}
+
+.window-controls {
+  align-self: stretch;
+}
+
+.window-controls button {
+  width: 44px;
+  height: 33px;
+  min-height: 0;
+  border-radius: 0;
+  background: transparent;
+  color: #c8d0d6;
+  font-size: 15px;
+  padding: 0;
+}
+
+.window-controls .window-close:hover {
+  background: #c42b1c;
+  color: white;
 }
 
 .menu-strip,
@@ -605,7 +803,6 @@ select {
   display: grid;
   min-height: 0;
   grid-template:
-    'tabs' 31px
     'content' minmax(0, 1fr)
     'commands' 35px
     / minmax(0, 1fr);
@@ -680,13 +877,29 @@ select {
 }
 
 @media (max-width: 1100px) {
+  .app-titlebar {
+    grid-template-columns: minmax(150px, 1fr) auto auto auto;
+  }
+
+  .titlebar-runtime {
+    gap: 4px;
+    padding-inline: 4px;
+  }
+
+  .titlebar-runtime > span:last-child {
+    display: none;
+  }
+
+  .titlebar-workspaces button {
+    min-width: 88px;
+  }
+
   .launcher-workspace {
     grid-template-columns: 150px minmax(400px, 1fr) 280px;
   }
 
   .project-workspace {
     grid-template:
-      'tabs' 31px
       'content' minmax(0, 1fr)
       'commands' 35px
       / minmax(0, 1fr);

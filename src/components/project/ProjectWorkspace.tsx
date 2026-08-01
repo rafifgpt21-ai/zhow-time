@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 
 import { createProjectPackage } from '../../domain/projectPackage';
+import { clearMediaVisualCache } from '../../media/mediaVisualCache';
 import { configureAudio, loadAudioSettings, loadPlaybackPlan } from '../../engine/engineClient';
 import { inspectMediaAsset, mediaInfoToAsset } from '../../projects/mediaImport';
 import {
@@ -17,10 +18,14 @@ import { PlaybackWorkspace } from '../playback/PlaybackWorkspace';
 import { EventTimelineWorkspace } from '../timeline/EventTimelineWorkspace';
 import { useEngineStore } from '../../store/engineStore';
 import { AudioSetupDialog } from '../audio/AudioSetupDialog';
+import { ContextMenu, type ContextMenuState } from '../common/ContextMenu';
+import type { ProjectWorkspaceName } from '../window/AppTitleBar';
 
 interface ProjectWorkspaceProps {
   openProject: OpenProject;
   repository: ProjectRepository;
+  workspace: ProjectWorkspaceName;
+  onWorkspaceChange: (workspace: ProjectWorkspaceName) => void;
   onChange: (project: OpenProject) => void;
   onClose: () => void;
 }
@@ -28,14 +33,11 @@ interface ProjectWorkspaceProps {
 export function ProjectWorkspace({
   openProject,
   repository,
+  workspace,
+  onWorkspaceChange,
   onChange,
   onClose,
 }: ProjectWorkspaceProps) {
-  const [workspace, setWorkspace] = useState<'timeline' | 'playback' | 'assets'>(
-    openProject.project.eventGroups.some((group) => group.events.length > 0)
-      ? 'timeline'
-      : 'playback',
-  );
   const [selectedAssetId, setSelectedAssetId] = useState<string | null>(
     openProject.project.assets[0]?.id ?? null,
   );
@@ -44,6 +46,7 @@ export function ProjectWorkspace({
   );
   const [busy, setBusy] = useState(false);
   const [audioSetupOpen, setAudioSetupOpen] = useState(false);
+  const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
   const transportState = useEngineStore((state) => state.snapshot?.transportState ?? 'stopped');
   const outputsArmed = useEngineStore((state) => state.snapshot?.outputsArmed ?? false);
   const connection = useEngineStore((state) => state.connection);
@@ -112,9 +115,9 @@ export function ProjectWorkspace({
     }
   };
 
-  const relink = async () => {
-    if (!selectedAssetId) return;
-    const asset = openProject.project.assets.find((candidate) => candidate.id === selectedAssetId);
+  const relink = async (assetId = selectedAssetId) => {
+    if (!assetId) return;
+    const asset = openProject.project.assets.find((candidate) => candidate.id === assetId);
     if (!asset) return;
     const path = window.__TAURI_INTERNALS__
       ? await pickAssetPath()
@@ -123,7 +126,7 @@ export function ProjectWorkspace({
     onChange({
       ...openProject,
       dirty: true,
-      project: relinkAsset(openProject.project, selectedAssetId, path),
+      project: relinkAsset(openProject.project, assetId, path),
     });
     setMessage(`Relinked ${asset.displayName}`);
   };
@@ -192,32 +195,6 @@ export function ProjectWorkspace({
 
   return (
     <section className="project-workspace">
-      <nav className="workspace-tabs" aria-label="Project workspaces">
-        <button
-          type="button"
-          className={workspace === 'timeline' ? 'active' : ''}
-          onClick={() => setWorkspace('timeline')}
-        >
-          EVENT TIMELINE
-        </button>
-        <button
-          type="button"
-          className={workspace === 'playback' ? 'active' : ''}
-          onClick={() => setWorkspace('playback')}
-        >
-          PLAYBACK
-        </button>
-        <button
-          type="button"
-          className={workspace === 'assets' ? 'active' : ''}
-          onClick={() => setWorkspace('assets')}
-        >
-          ASSETS <span>{openProject.project.assets.length}</span>
-        </button>
-        <span className="toolbar-spacer" />
-        <span>Phase 4 · media timeline / audio + video</span>
-      </nav>
-
       <div className="workspace-content">
         {workspace === 'timeline' ? (
           <EventTimelineWorkspace
@@ -266,6 +243,48 @@ export function ProjectWorkspace({
                       key={asset.id}
                       className={asset.id === selectedAssetId ? 'asset-row selected' : 'asset-row'}
                       onClick={() => setSelectedAssetId(asset.id)}
+                      onContextMenu={(pointer) => {
+                        pointer.preventDefault();
+                        pointer.stopPropagation();
+                        setSelectedAssetId(asset.id);
+                        const sourcePath = asset.absolutePathHint ?? asset.relativePath;
+                        setContextMenu({
+                          x: pointer.clientX,
+                          y: pointer.clientY,
+                          label: asset.displayName,
+                          items: [
+                            {
+                              id: 'inspect',
+                              label: 'Show in inspector',
+                              onSelect: () => setSelectedAssetId(asset.id),
+                            },
+                            {
+                              id: 'relink',
+                              label: 'Relink media…',
+                              onSelect: () => void relink(asset.id),
+                            },
+                            {
+                              id: 'copy-path',
+                              label: 'Copy source path',
+                              disabled: !sourcePath,
+                              onSelect: () => {
+                                if (sourcePath) void navigator.clipboard.writeText(sourcePath);
+                              },
+                            },
+                            {
+                              id: 'rebuild-cache',
+                              label: 'Rebuild waveform / filmstrip cache',
+                              separatorBefore: true,
+                              onSelect: () => {
+                                clearMediaVisualCache();
+                                setMessage(
+                                  'Media visual cache cleared; visible assets will rebuild',
+                                );
+                              },
+                            },
+                          ],
+                        });
+                      }}
                     >
                       <span>{asset.displayName}</span>
                       <span>{asset.kind}</span>
@@ -332,6 +351,12 @@ export function ProjectWorkspace({
         <button type="button" onClick={onClose}>
           Close Project
         </button>
+        <button
+          type="button"
+          onClick={() => onWorkspaceChange(workspace === 'playback' ? 'timeline' : 'playback')}
+        >
+          {workspace === 'playback' ? 'Open Timeline' : 'Open Playback'}
+        </button>
         <span className="toolbar-spacer" />
         {message && <output>{message}</output>}
         <button
@@ -361,6 +386,7 @@ export function ProjectWorkspace({
           onMessage={(nextMessage) => setMessage(nextMessage)}
         />
       )}
+      <ContextMenu menu={contextMenu} onClose={() => setContextMenu(null)} />
     </section>
   );
 }

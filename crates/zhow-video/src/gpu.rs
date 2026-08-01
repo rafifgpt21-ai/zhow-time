@@ -50,7 +50,18 @@ impl GpuVideoBackend {
     }
 
     pub fn upload_rgb24(&self, frame: &VideoFrame) -> Result<GpuFrameTexture, VideoError> {
+        self.upload_rgb24_with_opacity(frame, 1.0)
+    }
+
+    pub fn upload_rgb24_with_opacity(
+        &self,
+        frame: &VideoFrame,
+        opacity: f32,
+    ) -> Result<GpuFrameTexture, VideoError> {
         frame.validate()?;
+        if !opacity.is_finite() || !(0.0..=1.0).contains(&opacity) {
+            return Err(VideoError::InvalidFrame);
+        }
         let pixel_count = usize::try_from(frame.width)
             .ok()
             .and_then(|width| {
@@ -62,7 +73,12 @@ impl GpuVideoBackend {
         let mut rgba =
             Vec::with_capacity(pixel_count.checked_mul(4).ok_or(VideoError::InvalidFrame)?);
         for pixel in frame.rgb24.chunks_exact(3) {
-            rgba.extend_from_slice(&[pixel[0], pixel[1], pixel[2], 255]);
+            rgba.extend_from_slice(&[
+                pixel[0],
+                pixel[1],
+                pixel[2],
+                (255.0 * opacity).round() as u8,
+            ]);
         }
         let texture = self.device.create_texture_with_data(
             &self.queue,

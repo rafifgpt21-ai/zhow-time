@@ -2,11 +2,14 @@ import {
   createDefaultVideoSettings,
   PROJECT_TICKS_PER_SECOND,
   type GridPolicy,
+  type LoopRange,
+  type Marker,
   type MediaClip,
   type PlaybackEvent,
   type ProjectAsset,
   type ProjectTrack,
   type ZhowProject,
+  VIDEO_OUTPUT_TARGETS,
 } from './project';
 import type { MediaImportInfo } from '../projects/mediaImport';
 
@@ -16,6 +19,16 @@ export interface TimelineSelection {
   eventId: string;
   trackId: string;
   clipId: string;
+}
+
+export function availableVideoOutputTargets(event: PlaybackEvent) {
+  const assigned = new Set(
+    event.tracks
+      .filter((track) => track.type === 'video')
+      .map((track) => track.video?.outputTargetId)
+      .filter((target): target is string => Boolean(target)),
+  );
+  return VIDEO_OUTPUT_TARGETS.filter((target) => !assigned.has(target.id));
 }
 
 export function addPlaybackEvent(
@@ -50,7 +63,7 @@ export function addPlaybackEvent(
 export function updatePlaybackEvent(
   project: ZhowProject,
   eventId: string,
-  patch: Partial<Pick<PlaybackEvent, 'name' | 'durationTick' | 'nextAction'>>,
+  patch: Partial<Pick<PlaybackEvent, 'name' | 'durationTick' | 'nextAction' | 'markers' | 'loop'>>,
 ): ZhowProject {
   return updateEvent(project, eventId, (event) => {
     const next = { ...event, ...patch };
@@ -71,6 +84,63 @@ export function updatePlaybackEvent(
   });
 }
 
+export function addMarker(
+  project: ZhowProject,
+  eventId: string,
+  tick: bigint,
+  name = 'Marker',
+  color = '#00D2FF',
+  id = crypto.randomUUID(),
+): ZhowProject {
+  return updateEvent(project, eventId, (event) => {
+    const marker: Marker = {
+      id,
+      name: name.trim() || 'Marker',
+      tick: clampTick(tick, 0n, BigInt(event.durationTick)).toString(),
+      color,
+    };
+    return { ...event, markers: [...(event.markers ?? []), marker] };
+  });
+}
+
+export function removeMarker(project: ZhowProject, eventId: string, markerId: string): ZhowProject {
+  return updateEvent(project, eventId, (event) => ({
+    ...event,
+    markers: (event.markers ?? []).filter((marker) => marker.id !== markerId),
+  }));
+}
+
+export function setLoopRange(
+  project: ZhowProject,
+  eventId: string,
+  startTick: bigint,
+  endTick: bigint,
+  exitQuantization: LoopRange['exitQuantization'] = 'immediate',
+): ZhowProject {
+  return updateEvent(project, eventId, (event) => {
+    const duration = BigInt(event.durationTick);
+    const start = clampTick(startTick, 0n, duration - 1n);
+    const end = clampTick(endTick, start + 1n, duration);
+    return {
+      ...event,
+      loop: {
+        startTick: start.toString(),
+        endTick: end.toString(),
+        enabledByDefault: true,
+        exitQuantization,
+      },
+    };
+  });
+}
+
+export function clearLoopRange(project: ZhowProject, eventId: string): ZhowProject {
+  return updateEvent(project, eventId, (event) => {
+    const next = { ...event };
+    delete next.loop;
+    return next;
+  });
+}
+
 export function importAndPlaceMedia(
   project: ZhowProject,
   eventId: string,
@@ -78,6 +148,15 @@ export function importAndPlaceMedia(
   requestedStartTick: bigint,
   ids: { assetId?: string; trackId?: string; clipId?: string } = {},
 ): { project: ZhowProject; selection: TimelineSelection } {
+  const sourceEvent = project.eventGroups
+    .flatMap((group) => group.events)
+    .find((candidate) => candidate.id === eventId);
+  if (!sourceEvent) throw new Error(`Event ${eventId} does not exist`);
+  const outputTargetId =
+    info.kind === 'video' ? availableVideoOutputTargets(sourceEvent)[0]?.id : undefined;
+  if (info.kind === 'video' && !outputTargetId) {
+    throw new Error('No unassigned video output target is available for this event');
+  }
   const existingAsset = project.assets.find(
     (asset) =>
       asset.absolutePathHint?.toLocaleLowerCase() === info.canonicalPath.toLocaleLowerCase(),
@@ -130,7 +209,7 @@ export function importAndPlaceMedia(
                 outputChannels: [1, 2],
               },
             }
-          : { video: createDefaultVideoSettings() }),
+          : { video: createDefaultVideoSettings(outputTargetId) }),
       };
       return {
         ...event,
@@ -158,25 +237,125 @@ export function addContentTrack(
   eventId: string,
   type: 'audio' | 'video',
   id = crypto.randomUUID(),
+  outputTargetId?: string,
 ): ZhowProject {
-  return updateEvent(project, eventId, (event) => ({
-    ...event,
-    tracks: [
-      ...event.tracks,
-      {
-        id,
-        name: type === 'audio' ? 'Audio Track' : 'Video Track',
-        type,
-        enabled: true,
-        muted: false,
-        locked: false,
-        clips: [],
-        ...(type === 'audio'
-          ? { audio: { gainDb: 0, pan: 0, outputChannels: [1, 2] } }
-          : { video: createDefaultVideoSettings() }),
-      },
-    ],
-  }));
+  return updateEvent(project, eventId, (event) => {
+    const nextOutputTargetId =
+      type === 'video' ? (outputTargetId ?? availableVideoOutputTargets(event)[0]?.id) : undefined;
+    if (
+      type === 'video' &&
+      (!nextOutputTargetId ||
+        !availableVideoOutputTargets(event).some((target) => target.id === nextOutputTargetId))
+    ) {
+      throw new Error('Video output target is already assigned or unavailable');
+    }
+    return {
+      ...event,
+      tracks: [
+        ...event.tracks,
+        {
+          id,
+          name: type === 'audio' ? 'Audio Track' : 'Video Track',
+          type,
+          enabled: true,
+          muted: false,
+          locked: false,
+          clips: [],
+          ...(type === 'audio'
+            ? { audio: { gainDb: 0, pan: 0, outputChannels: [1, 2] } }
+            : { video: createDefaultVideoSettings(nextOutputTargetId) }),
+        },
+      ],
+    };
+  });
+}
+
+export function trimClip(
+  project: ZhowProject,
+  selection: TimelineSelection,
+  edge: 'start' | 'end',
+  playheadTick: bigint,
+): ZhowProject {
+  const event = findEvent(project, selection.eventId);
+  const track = event?.tracks.find((candidate) => candidate.id === selection.trackId);
+  const clip = track?.clips?.find((candidate) => candidate.id === selection.clipId);
+  if (!event || !track || !clip) throw new Error('Selected clip does not exist');
+  const start = BigInt(clip.startTick);
+  const end = start + BigInt(clip.durationTick);
+  const tick = clampTick(playheadTick, 0n, BigInt(event.durationTick));
+  if (edge === 'start') {
+    const nextStart = clampTick(tick, start, end - 1n);
+    const movedBy = nextStart - start;
+    return updateMediaClip(project, selection, {
+      startTick: nextStart.toString(),
+      durationTick: (end - nextStart).toString(),
+      sourceInTick: (BigInt(clip.sourceInTick) + movedBy).toString(),
+    });
+  }
+  const nextEnd = clampTick(tick, start + 1n, end);
+  return updateMediaClip(project, selection, {
+    durationTick: (nextEnd - start).toString(),
+  });
+}
+
+export function setFadeIn(
+  project: ZhowProject,
+  selection: TimelineSelection,
+  fadeInTick: bigint,
+): ZhowProject {
+  return updateMediaClip(project, selection, { fadeInTick: fadeInTick.toString() });
+}
+
+export function setFadeOut(
+  project: ZhowProject,
+  selection: TimelineSelection,
+  fadeOutTick: bigint,
+): ZhowProject {
+  return updateMediaClip(project, selection, { fadeOutTick: fadeOutTick.toString() });
+}
+
+export function splitClipAtPlayhead(
+  project: ZhowProject,
+  selection: TimelineSelection,
+  playheadTick: bigint,
+  splitClipId = crypto.randomUUID(),
+): ZhowProject {
+  return updateEvent(project, selection.eventId, (event) => {
+    const track = event.tracks.find((candidate) => candidate.id === selection.trackId);
+    if (!track || track.locked) throw new Error('Selected track is unavailable for splitting');
+    const clips = track.clips ?? [];
+    const clip = clips.find((candidate) => candidate.id === selection.clipId);
+    if (!clip) throw new Error('Selected clip does not exist');
+    const start = BigInt(clip.startTick);
+    const end = start + BigInt(clip.durationTick);
+    if (playheadTick <= start || playheadTick >= end) {
+      throw new Error('Split point must be inside the selected clip');
+    }
+    const leftDuration = playheadTick - start;
+    const right = {
+      ...clip,
+      id: splitClipId,
+      startTick: playheadTick.toString(),
+      durationTick: (end - playheadTick).toString(),
+      sourceInTick: (BigInt(clip.sourceInTick) + leftDuration).toString(),
+      fadeInTick: '0',
+    };
+    const left = {
+      ...clip,
+      durationTick: leftDuration.toString(),
+      fadeOutTick: '0',
+    };
+    const nextClips = clips
+      .flatMap((candidate) => (candidate.id === clip.id ? [left, right] : [candidate]))
+      .sort((a, b) => Number(BigInt(a.startTick) - BigInt(b.startTick)));
+    assertValidClipLayout(event, nextClips);
+    return {
+      ...event,
+      tracks: event.tracks.map((candidate) =>
+        candidate.id === track.id ? { ...candidate, clips: nextClips } : candidate,
+      ),
+    };
+  });
 }
 
 export function updateMediaClip(
@@ -205,6 +384,83 @@ export function removeMediaClip(project: ZhowProject, selection: TimelineSelecti
         ? { ...track, clips: (track.clips ?? []).filter((clip) => clip.id !== selection.clipId) }
         : track,
     ),
+  }));
+}
+
+export function removeMediaClips(
+  project: ZhowProject,
+  eventId: string,
+  clipIds: ReadonlySet<string>,
+): ZhowProject {
+  if (clipIds.size === 0) return project;
+  return updateEvent(project, eventId, (event) => ({
+    ...event,
+    tracks: event.tracks.map((track) =>
+      track.locked
+        ? track
+        : { ...track, clips: (track.clips ?? []).filter((clip) => !clipIds.has(clip.id)) },
+    ),
+  }));
+}
+
+export function duplicateMediaClip(
+  project: ZhowProject,
+  selection: TimelineSelection,
+  id = crypto.randomUUID(),
+): { project: ZhowProject; selection: TimelineSelection } {
+  let created = false;
+  const nextProject = updateEvent(project, selection.eventId, (event) => ({
+    ...event,
+    tracks: event.tracks.map((track) => {
+      if (track.id !== selection.trackId || track.locked) return track;
+      const source = track.clips?.find((clip) => clip.id === selection.clipId);
+      if (!source) return track;
+      const startTick = BigInt(source.startTick) + BigInt(source.durationTick);
+      const duplicate: MediaClip = { ...source, id, startTick: startTick.toString() };
+      const clips = [...(track.clips ?? []), duplicate].sort((left, right) =>
+        Number(BigInt(left.startTick) - BigInt(right.startTick)),
+      );
+      assertValidClipLayout(event, clips);
+      created = true;
+      return { ...track, clips };
+    }),
+  }));
+  if (!created) throw new Error('Clip could not be duplicated on its locked or missing track');
+  return {
+    project: nextProject,
+    selection: { ...selection, clipId: id },
+  };
+}
+
+export function updateProjectTrack(
+  project: ZhowProject,
+  eventId: string,
+  trackId: string,
+  patch: Partial<Omit<ProjectTrack, 'id' | 'type' | 'clips' | 'tempo' | 'video'>>,
+): ZhowProject {
+  return updateEvent(project, eventId, (event) => ({
+    ...event,
+    tracks: event.tracks.map((track) => {
+      if (track.id !== trackId) return track;
+      if (track.locked && patch.locked !== false) {
+        throw new Error(`Track "${track.name}" is locked`);
+      }
+      const next = { ...track, ...patch };
+      if (!next.name.trim()) throw new Error('Track name cannot be empty');
+      if (next.audio) {
+        if (
+          !Number.isFinite(next.audio.gainDb) ||
+          next.audio.gainDb < -96 ||
+          next.audio.gainDb > 12
+        ) {
+          throw new Error('Track gain must be between -96 dB and +12 dB');
+        }
+        if (!Number.isFinite(next.audio.pan) || next.audio.pan < -1 || next.audio.pan > 1) {
+          throw new Error('Track pan must be between -1 and +1');
+        }
+      }
+      return next;
+    }),
   }));
 }
 
@@ -306,6 +562,14 @@ function updateEvent(
   }));
   if (!found) throw new Error(`Event ${eventId} does not exist`);
   return { ...project, eventGroups };
+}
+
+function findEvent(project: ZhowProject, eventId: string): PlaybackEvent | null {
+  for (const group of project.eventGroups) {
+    const event = group.events.find((candidate) => candidate.id === eventId);
+    if (event) return event;
+  }
+  return null;
 }
 
 function clampTick(value: bigint, minimum: bigint, maximum: bigint): bigint {

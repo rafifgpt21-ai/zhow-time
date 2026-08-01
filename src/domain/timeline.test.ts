@@ -7,7 +7,22 @@ import {
   type ProjectTrack,
   validateProject,
 } from './project';
-import { importAndPlaceMedia, snapTimelineTick, updateMediaClip } from './timeline';
+import {
+  addMarker,
+  addContentTrack,
+  clearLoopRange,
+  duplicateMediaClip,
+  importAndPlaceMedia,
+  removeMediaClips,
+  snapTimelineTick,
+  setFadeIn,
+  setFadeOut,
+  setLoopRange,
+  splitClipAtPlayhead,
+  trimClip,
+  updateMediaClip,
+  updateProjectTrack,
+} from './timeline';
 
 const ids = {
   project: '10000000-0000-4000-8000-000000000001',
@@ -147,5 +162,214 @@ describe('event timeline editing', () => {
     expect(() =>
       updateMediaClip(imported.project, imported.selection, { durationTick: '141120000' }),
     ).toThrow(/overlap/);
+  });
+
+  it('rejects a second video track bound to the same physical output', () => {
+    const project = importAndPlaceMedia(
+      projectWithEvent(),
+      ids.event,
+      {
+        canonicalPath: 'C:\\show\\opening.mov',
+        displayName: 'opening.mov',
+        kind: 'video',
+        byteLength: '1000',
+        durationTick: '70560000',
+        detail: '1920x1080',
+      },
+      0n,
+      {
+        assetId: '10000000-0000-4000-8000-000000000030',
+        trackId: '10000000-0000-4000-8000-000000000031',
+        clipId: '10000000-0000-4000-8000-000000000032',
+      },
+    ).project;
+
+    expect(() => addContentTrack(project, ids.event, 'video', undefined, 'display-1')).toThrow(
+      /already assigned|unavailable/,
+    );
+  });
+
+  it('reports duplicate video targets during project validation', () => {
+    const imported = importAndPlaceMedia(
+      projectWithEvent(),
+      ids.event,
+      {
+        canonicalPath: 'C:\\show\\main.mov',
+        displayName: 'main.mov',
+        kind: 'video',
+        byteLength: '1000',
+        durationTick: '70560000',
+        detail: '1920x1080',
+      },
+      0n,
+      {
+        assetId: '10000000-0000-4000-8000-000000000040',
+        trackId: '10000000-0000-4000-8000-000000000041',
+        clipId: '10000000-0000-4000-8000-000000000042',
+      },
+    ).project;
+    const event = imported.eventGroups[0]?.events[0];
+    const video = event?.tracks.find((track) => track.type === 'video');
+    const group = imported.eventGroups[0];
+    if (!event || !video || !group) throw new Error('video track was not imported');
+    const duplicate = { ...video, id: '10000000-0000-4000-8000-000000000043', clips: [] };
+    const invalid = {
+      ...imported,
+      eventGroups: [
+        {
+          ...group,
+          events: [{ ...event, tracks: [...event.tracks, duplicate] }],
+        },
+      ],
+    };
+    expect(
+      validateProject(invalid).some((issue) => issue.message.includes('already assigned')),
+    ).toBe(true);
+  });
+
+  it('supports bounded trim, split, and fade editing actions', () => {
+    const imported = importAndPlaceMedia(
+      projectWithEvent(),
+      ids.event,
+      {
+        canonicalPath: 'C:\\show\\music.wav',
+        displayName: 'music.wav',
+        kind: 'audio',
+        byteLength: '1000',
+        durationTick: '70560000',
+        detail: '48 kHz',
+      },
+      0n,
+      {
+        assetId: '10000000-0000-4000-8000-000000000050',
+        trackId: '10000000-0000-4000-8000-000000000051',
+        clipId: '10000000-0000-4000-8000-000000000052',
+      },
+    );
+    const trimmed = trimClip(imported.project, imported.selection, 'end', 50_000_000n);
+    const fadedIn = setFadeIn(trimmed, imported.selection, 10_000_000n);
+    const faded = setFadeOut(fadedIn, imported.selection, 5_000_000n);
+    const split = splitClipAtPlayhead(
+      faded,
+      imported.selection,
+      25_000_000n,
+      '10000000-0000-4000-8000-000000000053',
+    );
+    const clips = split.eventGroups[0]?.events[0]?.tracks.at(-1)?.clips ?? [];
+    expect(clips).toHaveLength(2);
+    expect(clips[0]?.durationTick).toBe('25000000');
+    expect(clips[1]?.sourceInTick).toBe('25000000');
+    expect(validateProject(split)).toEqual([]);
+  });
+
+  it('duplicates a media clip after its source and can remove the duplicate', () => {
+    const imported = importAndPlaceMedia(
+      projectWithEvent(),
+      ids.event,
+      {
+        canonicalPath: 'C:\\show\\sting.wav',
+        displayName: 'sting.wav',
+        kind: 'audio',
+        byteLength: '1000',
+        durationTick: '35280000',
+        detail: '48 kHz',
+      },
+      0n,
+      {
+        assetId: '10000000-0000-4000-8000-000000000070',
+        trackId: '10000000-0000-4000-8000-000000000071',
+        clipId: '10000000-0000-4000-8000-000000000072',
+      },
+    );
+    const duplicateId = '10000000-0000-4000-8000-000000000073';
+    const duplicated = duplicateMediaClip(imported.project, imported.selection, duplicateId);
+    const clips = duplicated.project.eventGroups[0]?.events[0]?.tracks.at(-1)?.clips ?? [];
+    expect(clips.map((clip) => [clip.id, clip.startTick])).toEqual([
+      ['10000000-0000-4000-8000-000000000072', '0'],
+      [duplicateId, '35280000'],
+    ]);
+    const removed = removeMediaClips(duplicated.project, ids.event, new Set([duplicateId]));
+    expect(removed.eventGroups[0]?.events[0]?.tracks.at(-1)?.clips).toHaveLength(1);
+    expect(validateProject(removed)).toEqual([]);
+  });
+
+  it('updates event-scoped mixer values while respecting locked tracks', () => {
+    const mixed = updateProjectTrack(projectWithEvent(), ids.event, ids.audioTrack, {
+      muted: true,
+      audio: { gainDb: -12, pan: 0.35, outputChannels: [1, 2] },
+    });
+    const audio = mixed.eventGroups[0]?.events[0]?.tracks.find(
+      (track) => track.id === ids.audioTrack,
+    );
+    expect(audio).toMatchObject({ muted: true, audio: { gainDb: -12, pan: 0.35 } });
+
+    const locked = updateProjectTrack(mixed, ids.event, ids.audioTrack, { locked: true });
+    expect(() => updateProjectTrack(locked, ids.event, ids.audioTrack, { muted: false })).toThrow(
+      /locked/,
+    );
+    expect(
+      updateProjectTrack(locked, ids.event, ids.audioTrack, {
+        locked: false,
+      }).eventGroups[0]?.events[0]?.tracks.find((track) => track.id === ids.audioTrack)?.locked,
+    ).toBe(false);
+  });
+
+  it('persists bounded event markers and loop ranges', () => {
+    const marked = addMarker(
+      projectWithEvent(),
+      ids.event,
+      100_000_000n,
+      'Blackout',
+      '#FFB83D',
+      '10000000-0000-4000-8000-000000000060',
+    );
+    const looped = setLoopRange(marked, ids.event, 200_000_000n, 400_000_000n, 'bar');
+    const event = looped.eventGroups[0]?.events[0];
+    expect(event?.markers?.[0]).toMatchObject({ name: 'Blackout', tick: '100000000' });
+    expect(event?.loop).toMatchObject({
+      startTick: '200000000',
+      endTick: '400000000',
+      exitQuantization: 'bar',
+    });
+    expect(validateProject(looped)).toEqual([]);
+    expect(validateProject(clearLoopRange(looped, ids.event))).toEqual([]);
+    expect(clearLoopRange(looped, ids.event).eventGroups[0]?.events[0]?.loop).toBeUndefined();
+  });
+
+  it('reports markers and loops that exceed the event bounds', () => {
+    const project = projectWithEvent();
+    const group = project.eventGroups[0];
+    const event = group?.events[0];
+    if (!group || !event) throw new Error('test event is incomplete');
+    const invalid = {
+      ...project,
+      eventGroups: [
+        {
+          ...group,
+          events: [
+            {
+              ...event,
+              markers: [
+                {
+                  id: '10000000-0000-4000-8000-000000000061',
+                  name: 'Late',
+                  tick: '705600001',
+                  color: '#00D2FF',
+                },
+              ],
+              loop: {
+                startTick: '500000000',
+                endTick: '500000000',
+                enabledByDefault: true,
+                exitQuantization: 'immediate' as const,
+              },
+            },
+          ],
+        },
+      ],
+    };
+    const issues = validateProject(invalid);
+    expect(issues.some((issue) => issue.path.endsWith('/markers/0'))).toBe(true);
+    expect(issues.some((issue) => issue.path.endsWith('/loop'))).toBe(true);
   });
 });
