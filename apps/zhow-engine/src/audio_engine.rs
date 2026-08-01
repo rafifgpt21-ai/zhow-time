@@ -144,7 +144,40 @@ impl AudioController {
 
     pub fn configure(&mut self, profile: AudioProfile) -> Result<(), AudioError> {
         let queue_frames = profile.sample_rate.max(1) as usize;
-        let candidate = CpalAudioOutput::open_profile(&profile, queue_frames)?;
+        let needs_exclusive_reconfigure = self
+            .profile
+            .as_ref()
+            .is_some_and(|current| current.backend.eq_ignore_ascii_case("asio"))
+            || profile.backend.eq_ignore_ascii_case("asio");
+        let previous_profile = self.profile.clone();
+        if needs_exclusive_reconfigure {
+            // ASIO only permits one loaded driver at a time, so close the old stream before
+            // CPAL enumerates or opens the replacement profile.
+            drop(self.output.take());
+        }
+        let candidate = match CpalAudioOutput::open_profile(&profile, queue_frames) {
+            Ok(candidate) => candidate,
+            Err(error) if needs_exclusive_reconfigure => {
+                // ASIO only permits one loaded driver. Reopen the previous profile after a
+                // failed switch so a rejected ASIO configuration does not leave the operator
+                // without the last working output.
+                if let Some(previous_profile) = previous_profile {
+                    match CpalAudioOutput::open_profile(
+                        &previous_profile,
+                        previous_profile.sample_rate.max(1) as usize,
+                    ) {
+                        Ok(previous) => self.output = Some(previous),
+                        Err(restore_error) => {
+                            self.fault = format!(
+                                "{error}; previous audio profile could not be restored: {restore_error}"
+                            );
+                        }
+                    }
+                }
+                return Err(error);
+            }
+            Err(error) => return Err(error),
+        };
         candidate.set_playing(false);
         let telemetry = candidate.telemetry();
         self.available_device = Some(AudioDeviceInfo {

@@ -1,7 +1,7 @@
 import { convertFileSrc } from '@tauri-apps/api/core';
 import { useEffect, useRef, useState } from 'react';
 
-import { formatTick, PROJECT_TICKS_PER_SECOND, type PlaybackCommand } from '../../protocol/engine';
+import { formatTick, PROJECT_TICKS_PER_SECOND } from '../../protocol/engine';
 import {
   addContentTrack,
   addMarker,
@@ -28,7 +28,6 @@ import type {
   ProjectTrack,
   ZhowProject,
 } from '../../domain/project';
-import { sendPlaybackCommand } from '../../engine/engineClient';
 import { usePreviewTransport } from '../../engine/previewTransport';
 import { useSmoothPlayhead } from '../../engine/transportClock';
 import { inspectMediaAsset } from '../../projects/mediaImport';
@@ -47,6 +46,14 @@ interface EventTimelineWorkspaceProps {
 }
 
 type DragMode = 'move' | 'trimStart' | 'trimEnd';
+type ContentTrackType = 'video' | 'audio' | 'dmx' | 'command';
+
+type ResizeTarget =
+  | { kind: 'events'; startX: number; initial: number }
+  | { kind: 'inspector'; startX: number; initial: number }
+  | { kind: 'track-header'; startX: number; initial: number }
+  | { kind: 'track'; trackId: string; startY: number; initial: number }
+  | { kind: 'preview'; startY: number; initial: number };
 
 export function EventTimelineWorkspace({
   project,
@@ -55,9 +62,7 @@ export function EventTimelineWorkspace({
   onOpenAudioSetup,
 }: EventTimelineWorkspaceProps) {
   const liveEventId = useEngineStore((state) => state.snapshot?.liveEventId ?? null);
-  const stagedEventId = useEngineStore((state) => state.snapshot?.stagedEventId ?? null);
   const outputsArmed = useEngineStore((state) => state.snapshot?.outputsArmed ?? false);
-  const lastCommandSequence = useEngineStore((state) => state.snapshot?.lastCommandSequence ?? '0');
   const [eventId, setEventId] = useState(
     project.eventGroups.flatMap((group) => group.events)[0]?.id ?? '',
   );
@@ -68,19 +73,26 @@ export function EventTimelineWorkspace({
     future: [],
   });
   const [zoom, setZoom] = useState(1);
+  const [trackZoom, setTrackZoom] = useState(1);
+  const [eventsPaneWidth, setEventsPaneWidth] = useState(176);
+  const [inspectorPaneWidth, setInspectorPaneWidth] = useState(250);
+  const [eventsPaneCollapsed, setEventsPaneCollapsed] = useState(false);
+  const [inspectorPaneCollapsed, setInspectorPaneCollapsed] = useState(false);
+  const [previewPaneHeight, setPreviewPaneHeight] = useState(141);
+  const [trackHeaderWidth, setTrackHeaderWidth] = useState(166);
+  const [trackHeights, setTrackHeights] = useState<Record<string, number>>({});
   const [followMode, setFollowMode] = useState<'off' | 'page' | 'continuous'>('page');
   const [videoTargetId, setVideoTargetId] = useState('display-1');
   const [cueInTick, setCueInTick] = useState<bigint | null>(null);
   const [cueOutTick, setCueOutTick] = useState<bigint | null>(null);
-  const [shuttleState, setShuttleState] = useState<{
-    direction: -1 | 1;
-    speed: 1 | 2 | 4 | 8;
-  } | null>(null);
   const [importing, setImporting] = useState(false);
   const [isScrubbing, setIsScrubbing] = useState(false);
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
-  const sequence = useRef(0n);
+  const [addTrackDialogOpen, setAddTrackDialogOpen] = useState(false);
+  const [addTrackName, setAddTrackName] = useState('Audio Track');
+  const [addTrackType, setAddTrackType] = useState<ContentTrackType>('audio');
   const timelineScrollRef = useRef<HTMLDivElement>(null);
+  const resizeRef = useRef<ResizeTarget | null>(null);
   const event =
     findEvent(project, eventId) ?? project.eventGroups.flatMap((group) => group.events)[0] ?? null;
   const selected = selection ? findClip(project, selection) : null;
@@ -116,6 +128,83 @@ export function EventTimelineWorkspace({
     });
   };
 
+  const beginResize = (target: ResizeTarget, pointer: React.PointerEvent) => {
+    if (pointer.button !== 0) return;
+    pointer.preventDefault();
+    pointer.stopPropagation();
+    resizeRef.current = target;
+  };
+
+  const beginPaneResize = (kind: 'events' | 'inspector', pointer: React.PointerEvent) => {
+    const initial =
+      kind === 'events'
+        ? eventsPaneCollapsed
+          ? 28
+          : eventsPaneWidth
+        : inspectorPaneCollapsed
+          ? 28
+          : inspectorPaneWidth;
+    if (kind === 'events') setEventsPaneCollapsed(false);
+    else setInspectorPaneCollapsed(false);
+    beginResize({ kind, startX: pointer.clientX, initial }, pointer);
+  };
+
+  const beginTrackResize = (track: ProjectTrack, pointer: React.PointerEvent) => {
+    const minimum = track.type === 'tempo' ? 43 : 58;
+    const initial = (trackHeights[track.id] ?? minimum) * trackZoom;
+    beginResize({ kind: 'track', trackId: track.id, startY: pointer.clientY, initial }, pointer);
+  };
+
+  const beginTrackHeaderResize = (pointer: React.PointerEvent) => {
+    beginResize(
+      { kind: 'track-header', startX: pointer.clientX, initial: trackHeaderWidth },
+      pointer,
+    );
+  };
+
+  const beginPreviewResize = (pointer: React.PointerEvent) => {
+    beginResize({ kind: 'preview', startY: pointer.clientY, initial: previewPaneHeight }, pointer);
+  };
+
+  useEffect(() => {
+    const handleMove = (pointer: PointerEvent) => {
+      const target = resizeRef.current;
+      if (!target) return;
+      if (target.kind === 'events') {
+        setEventsPaneWidth(clampNumber(target.initial + pointer.clientX - target.startX, 136, 360));
+      } else if (target.kind === 'inspector') {
+        setInspectorPaneWidth(
+          clampNumber(target.initial - (pointer.clientX - target.startX), 220, 420),
+        );
+      } else if (target.kind === 'preview') {
+        setPreviewPaneHeight(
+          clampNumber(target.initial + pointer.clientY - target.startY, 90, 420),
+        );
+      } else if (target.kind === 'track-header') {
+        setTrackHeaderWidth(
+          clampNumber(target.initial + pointer.clientX - target.startX, 120, 320),
+        );
+      } else {
+        const nextHeight = clampNumber(target.initial + pointer.clientY - target.startY, 38, 320);
+        setTrackHeights((current) => ({
+          ...current,
+          [target.trackId]: nextHeight / trackZoom,
+        }));
+      }
+    };
+    const finishResize = () => {
+      resizeRef.current = null;
+    };
+    window.addEventListener('pointermove', handleMove);
+    window.addEventListener('pointerup', finishResize);
+    window.addEventListener('pointercancel', finishResize);
+    return () => {
+      window.removeEventListener('pointermove', handleMove);
+      window.removeEventListener('pointerup', finishResize);
+      window.removeEventListener('pointercancel', finishResize);
+    };
+  }, [trackZoom]);
+
   useEffect(() => {
     const scroller = timelineScrollRef.current;
     if (!scroller || preview.state !== 'playing' || followMode === 'off') return;
@@ -126,20 +215,6 @@ export function EventTimelineWorkspace({
       scroller.scrollLeft = Math.max(0, x - scroller.clientWidth * 0.1);
     }
   }, [duration, followMode, playheadTick, preview.state]);
-
-  useEffect(() => {
-    const reported = BigInt(lastCommandSequence);
-    if (reported > sequence.current) sequence.current = reported;
-  }, [lastCommandSequence]);
-
-  const command = async (input: Omit<PlaybackCommand, 'commandId' | 'sequence'>) => {
-    sequence.current += 1n;
-    await sendPlaybackCommand({
-      ...input,
-      commandId: crypto.randomUUID(),
-      sequence: sequence.current.toString(),
-    });
-  };
 
   const commitProject = (nextProject: ZhowProject) => {
     if (nextProject === project) return;
@@ -174,9 +249,7 @@ export function EventTimelineWorkspace({
     enabled: Boolean(event),
     onTogglePlay: preview.toggle,
     onShuttle: (direction, speed) => {
-      setShuttleState({ direction, speed });
       preview.shuttle(direction * speed);
-      onMessage(`Muted preview ${direction < 0 ? 'reverse' : 'forward'} ${speed}x`);
     },
     onPause: preview.pause,
     onSetCueIn: () => {
@@ -399,6 +472,16 @@ export function EventTimelineWorkspace({
               updateProjectTrack(project, event.id, track.id, { locked: !track.locked }),
             ),
         },
+        {
+          id: 'add-track',
+          label: 'Add track…',
+          detail: 'Name · type · output',
+          separatorBefore: true,
+          onSelect: () => {
+            setAddTrackName(defaultTrackName(addTrackType));
+            setAddTrackDialogOpen(true);
+          },
+        },
       ],
     });
   };
@@ -450,6 +533,127 @@ export function EventTimelineWorkspace({
     });
   };
 
+  const openTimelineContext = (pointer: React.MouseEvent) => {
+    pointer.preventDefault();
+    setContextMenu({
+      x: pointer.clientX,
+      y: pointer.clientY,
+      label: 'Timeline',
+      items: [
+        {
+          id: 'import-media',
+          label: importing ? 'Importing media…' : 'Import media',
+          detail: 'File picker',
+          disabled: importing,
+          onSelect: () => void importMedia(),
+        },
+        {
+          id: 'add-event',
+          label: 'Add event',
+          onSelect: () => {
+            const groupId = project.eventGroups.find((group) =>
+              group.events.some((candidate) => candidate.id === event.id),
+            )?.id;
+            const added = addPlaybackEvent(project, groupId);
+            commitProject(added.project);
+            setEventId(added.eventId);
+            setSelection(null);
+            setSelectedClipIds(new Set());
+          },
+        },
+        {
+          id: 'add-track',
+          label: 'Add track…',
+          detail: 'Name · type · output',
+          separatorBefore: true,
+          onSelect: () => {
+            setAddTrackName(defaultTrackName(addTrackType));
+            setAddTrackDialogOpen(true);
+          },
+        },
+        {
+          id: 'marker',
+          label: 'Add marker at preview cursor',
+          onSelect: () => commitProject(addMarker(project, event.id, playheadTick)),
+        },
+        {
+          id: 'loop',
+          label: event.loop ? 'Clear loop' : 'Set loop from preview range',
+          onSelect: () => {
+            if (event.loop) commitProject(clearLoopRange(project, event.id));
+            else
+              commitProject(
+                setLoopRange(project, event.id, cueInTick ?? 0n, cueOutTick ?? duration),
+              );
+          },
+        },
+        {
+          id: 'preview',
+          label: preview.state === 'playing' ? 'Pause preview' : 'Play preview',
+          detail: 'Space',
+          separatorBefore: true,
+          onSelect: preview.toggle,
+        },
+        {
+          id: 'stop-preview',
+          label: 'Stop preview',
+          onSelect: preview.stop,
+        },
+        {
+          id: 'fit',
+          label: 'Fit timeline',
+          detail: 'Reset zoom',
+          onSelect: () => {
+            setZoom(1);
+            if (timelineScrollRef.current) timelineScrollRef.current.scrollLeft = 0;
+          },
+        },
+        {
+          id: 'undo',
+          label: 'Undo',
+          detail: 'Ctrl+Z',
+          separatorBefore: true,
+          disabled: history.past.length === 0,
+          onSelect: undo,
+        },
+        {
+          id: 'redo',
+          label: 'Redo',
+          detail: 'Ctrl+Shift+Z',
+          disabled: history.future.length === 0,
+          onSelect: redo,
+        },
+        {
+          id: 'audio-setup',
+          label: 'Audio setup',
+          separatorBefore: true,
+          onSelect: onOpenAudioSetup,
+        },
+      ],
+    });
+  };
+
+  const addTrack = () => {
+    const name = addTrackName.trim();
+    const outputTarget = addTrackType === 'video' ? selectedVideoTargetId : undefined;
+    if (!name) {
+      onMessage('Track name cannot be empty');
+      return;
+    }
+    if (addTrackType === 'video' && !outputTarget) {
+      onMessage('A video output target is required');
+      return;
+    }
+    try {
+      commitProject(
+        addContentTrack(project, event.id, addTrackType, undefined, outputTarget, name),
+      );
+      setAddTrackDialogOpen(false);
+    } catch (error) {
+      onMessage(error instanceof Error ? error.message : 'Track creation failed');
+    }
+  };
+
   const renderTrack = (track: ProjectTrack) => (
     <TimelineTrack
       analysisAllowed={!outputsArmed}
@@ -458,6 +662,9 @@ export function EventTimelineWorkspace({
       key={track.id}
       selectedClipIds={selectedClipIds}
       track={track}
+      trackHeight={(trackHeights[track.id] ?? (track.type === 'tempo' ? 43 : 58)) * trackZoom}
+      onTrackResizeStart={(pointer) => beginTrackResize(track, pointer)}
+      onTrackHeaderResizeStart={beginTrackHeaderResize}
       onSelect={(clipId, additive) => {
         setSelection({ eventId: event.id, trackId: track.id, clipId });
         setSelectedClipIds((current) => {
@@ -487,167 +694,17 @@ export function EventTimelineWorkspace({
   );
 
   return (
-    <section className="timeline-workspace">
-      <div className="timeline-toolbar">
-        <button type="button" className="primary-button" onClick={() => void importMedia()}>
-          {importing ? 'IMPORTING…' : '+ IMPORT MEDIA'}
-        </button>
-        <button
-          type="button"
-          onClick={() => {
-            const groupId = project.eventGroups.find((group) =>
-              group.events.some((candidate) => candidate.id === event.id),
-            )?.id;
-            const added = addPlaybackEvent(project, groupId);
-            commitProject(added.project);
-            setEventId(added.eventId);
-            setSelection(null);
-            setSelectedClipIds(new Set());
-          }}
-        >
-          + EVENT
-        </button>
-        <button
-          type="button"
-          disabled={availableVideoTargets.length === 0}
-          onClick={() =>
-            commitProject(
-              addContentTrack(project, event.id, 'video', undefined, selectedVideoTargetId),
-            )
-          }
-        >
-          + VIDEO ·{' '}
-          {availableVideoTargets.find((target) => target.id === selectedVideoTargetId)?.label ??
-            'NO OUTPUT'}
-        </button>
-        {availableVideoTargets.length > 0 && (
-          <select
-            aria-label="Video output target"
-            value={selectedVideoTargetId}
-            onChange={(input) => setVideoTargetId(input.target.value)}
-          >
-            {availableVideoTargets.map((target) => (
-              <option key={target.id} value={target.id}>
-                {target.label}
-              </option>
-            ))}
-          </select>
-        )}
-        <button
-          type="button"
-          onClick={() => commitProject(addContentTrack(project, event.id, 'audio'))}
-        >
-          + AUDIO TRACK
-        </button>
-        <button type="button" disabled={history.past.length === 0} onClick={undo}>
-          UNDO
-        </button>
-        <button type="button" disabled={history.future.length === 0} onClick={redo}>
-          REDO
-        </button>
-        <button
-          type="button"
-          onClick={() => commitProject(addMarker(project, event.id, playheadTick))}
-        >
-          + MARKER
-        </button>
-        <button
-          type="button"
-          onClick={() => {
-            if (event.loop) {
-              commitProject(clearLoopRange(project, event.id));
-            } else {
-              commitProject(
-                setLoopRange(project, event.id, cueInTick ?? 0n, cueOutTick ?? duration),
-              );
-            }
-          }}
-        >
-          {event.loop ? 'CLEAR LOOP' : 'SET LOOP'}
-        </button>
-        <span className="toolbar-divider" />
-        <button
-          type="button"
-          className={preview.state === 'playing' ? 'preview-button active' : 'preview-button'}
-          onClick={preview.toggle}
-        >
-          {preview.state === 'playing' ? 'Ⅱ PAUSE PREVIEW' : '▶ PREVIEW'}
-        </button>
-        <button type="button" onClick={preview.stop}>
-          ■ STOP PREVIEW
-        </button>
-        <span className="toolbar-divider" />
-        <button type="button" onClick={() => void command({ action: 'stage', eventId: event.id })}>
-          STAGE
-        </button>
-        <button
-          type="button"
-          disabled={stagedEventId !== event.id && liveEventId !== event.id}
-          onClick={() => void command({ action: 'go' })}
-        >
-          GO LIVE
-        </button>
-        <button type="button" onClick={() => void command({ action: 'stop' })}>
-          ■ STOP LIVE
-        </button>
-        <button
-          type="button"
-          className={outputsArmed ? 'arm-button armed' : 'arm-button'}
-          onClick={() => void command({ action: 'setArmed', armed: !outputsArmed })}
-        >
-          {outputsArmed ? '● ARMED' : '○ ARM'}
-        </button>
-        <button type="button" onClick={onOpenAudioSetup}>
-          AUDIO SETUP
-        </button>
-        <span className="transport-cue-readout">
-          IN {cueInTick === null ? '—' : formatTick(cueInTick.toString()).slice(3)} · OUT{' '}
-          {cueOutTick === null ? '—' : formatTick(cueOutTick.toString()).slice(3)}
-        </span>
-        {shuttleState && (
-          <span className="transport-shuttle-readout">
-            {shuttleState.direction < 0 ? 'J' : 'L'} {shuttleState.speed}x
-          </span>
-        )}
-        <span className="toolbar-spacer" />
-        <label className="follow-control">
-          FOLLOW
-          <select
-            aria-label="Timeline follow mode"
-            value={followMode}
-            onChange={(input) => setFollowMode(input.target.value as typeof followMode)}
-          >
-            <option value="off">Off</option>
-            <option value="page">Page</option>
-            <option value="continuous">Continuous</option>
-          </select>
-        </label>
-        <button
-          type="button"
-          onClick={() => {
-            setZoom(1);
-            if (timelineScrollRef.current) timelineScrollRef.current.scrollLeft = 0;
-          }}
-        >
-          FIT
-        </button>
-        <label className="zoom-control">
-          ZOOM
-          <input
-            aria-label="Timeline zoom"
-            type="range"
-            min="1"
-            max="12"
-            step="0.25"
-            value={zoom}
-            onChange={(input) => zoomTimeline(Number(input.target.value))}
-          />
-        </label>
-        <output className="timeline-preview-readout">
-          <span>{isScrubbing ? 'SCRUB' : 'PREVIEW'}</span> {formatTick(playheadTick.toString())}
-        </output>
-      </div>
-
+    <section
+      className={`timeline-workspace${eventsPaneCollapsed ? ' events-pane-collapsed' : ''}${inspectorPaneCollapsed ? ' inspector-pane-collapsed' : ''}`}
+      style={
+        {
+          '--events-pane-width': `${eventsPaneCollapsed ? 28 : eventsPaneWidth}px`,
+          '--inspector-pane-width': `${inspectorPaneCollapsed ? 28 : inspectorPaneWidth}px`,
+          '--timeline-preview-height': `${previewPaneHeight}px`,
+          '--track-header-width': `${trackHeaderWidth}px`,
+        } as React.CSSProperties
+      }
+    >
       <aside className="timeline-events">
         <div className="compact-pane-title">EVENTS</div>
         {project.eventGroups.map((group) => (
@@ -676,24 +733,33 @@ export function EventTimelineWorkspace({
         ))}
       </aside>
 
+      <button
+        type="button"
+        className="timeline-splitter timeline-events-splitter"
+        aria-label="Resize or collapse event list"
+        title="Drag to resize · Double-click to collapse"
+        onPointerDown={(pointer) => beginPaneResize('events', pointer)}
+        onDoubleClick={() => setEventsPaneCollapsed((current) => !current)}
+      />
+
       <section className="timeline-editor">
         <div className="timeline-event-heading">
           <strong>{event.name}</strong>
-          <span>{event.tracks.length} tracks</span>
           <span>{formatTick(event.durationTick)}</span>
-          <span>{event.markers?.length ?? 0} markers</span>
-          <span>{event.loop ? 'LOOP ACTIVE' : 'NO LOOP'}</span>
-          <span>
-            {event.tracks[0]?.type === 'tempo'
-              ? `${event.tracks[0].tempo?.clips.length ?? 0} tempo region(s)`
-              : 'TIME GRID'}
-          </span>
+          {event.loop && <span className="event-loop-state">LOOP</span>}
         </div>
         <div
           className="timeline-scroll"
           ref={timelineScrollRef}
+          onContextMenu={openTimelineContext}
           onWheel={(wheel) => {
-            if (wheel.ctrlKey) {
+            if (wheel.ctrlKey && wheel.shiftKey) {
+              wheel.preventDefault();
+              setTrackZoom((current) =>
+                clampNumber(current * (wheel.deltaY < 0 ? 1.12 : 1 / 1.12), 0.65, 1.8),
+              );
+              setFollowMode('off');
+            } else if (wheel.ctrlKey) {
               wheel.preventDefault();
               zoomTimeline(zoom * (wheel.deltaY < 0 ? 1.2 : 1 / 1.2), wheel.clientX);
             } else if (Math.abs(wheel.deltaX) > 0 || wheel.shiftKey) {
@@ -742,7 +808,7 @@ export function EventTimelineWorkspace({
                 className="timeline-edit-cursor"
                 style={{ left: `${percent(playheadTick, duration)}%` }}
               >
-                <span>PREVIEW</span>
+                <span>{isScrubbing ? 'SCRUB' : 'PREVIEW'}</span>
               </i>
               {liveEventId === event.id && (
                 <i className="timeline-playhead" ref={smoothPlayheadRef}>
@@ -761,6 +827,13 @@ export function EventTimelineWorkspace({
           tick={playheadTick}
           eventIsLive={liveEventId === event.id}
           playing={preview.state === 'playing'}
+        />
+        <button
+          type="button"
+          className="timeline-preview-splitter"
+          aria-label="Resize video preview"
+          title="Drag to resize preview"
+          onPointerDown={beginPreviewResize}
         />
         <div className="compact-pane-title">CLIP INSPECTOR</div>
         {selected ? (
@@ -795,8 +868,134 @@ export function EventTimelineWorkspace({
           />
         )}
       </aside>
+      <button
+        type="button"
+        className="timeline-splitter timeline-inspector-splitter"
+        aria-label="Resize or collapse inspector"
+        title="Drag to resize · Double-click to collapse"
+        onPointerDown={(pointer) => beginPaneResize('inspector', pointer)}
+        onDoubleClick={() => setInspectorPaneCollapsed((current) => !current)}
+      />
+      <AddTrackDialog
+        open={addTrackDialogOpen}
+        name={addTrackName}
+        type={addTrackType}
+        videoTargets={availableVideoTargets}
+        videoTargetId={selectedVideoTargetId}
+        onNameChange={setAddTrackName}
+        onTypeChange={(type) => {
+          setAddTrackType(type);
+          setAddTrackName(defaultTrackName(type));
+        }}
+        onVideoTargetChange={setVideoTargetId}
+        onCancel={() => setAddTrackDialogOpen(false)}
+        onCreate={addTrack}
+      />
       <ContextMenu menu={contextMenu} onClose={() => setContextMenu(null)} />
     </section>
+  );
+}
+
+function AddTrackDialog({
+  open,
+  name,
+  type,
+  videoTargets,
+  videoTargetId,
+  onNameChange,
+  onTypeChange,
+  onVideoTargetChange,
+  onCancel,
+  onCreate,
+}: {
+  open: boolean;
+  name: string;
+  type: ContentTrackType;
+  videoTargets: Array<{ id: string; label: string }>;
+  videoTargetId: string;
+  onNameChange: (name: string) => void;
+  onTypeChange: (type: ContentTrackType) => void;
+  onVideoTargetChange: (targetId: string) => void;
+  onCancel: () => void;
+  onCreate: () => void;
+}) {
+  if (!open) return null;
+  const videoUnavailable = type === 'video' && videoTargets.length === 0;
+  return (
+    <div className="dialog-backdrop add-track-backdrop" role="presentation">
+      <form
+        className="add-track-dialog"
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (!videoUnavailable) onCreate();
+        }}
+      >
+        <header>
+          <div>
+            <span>NEW TRACK</span>
+            <strong>Add to timeline</strong>
+          </div>
+          <button type="button" aria-label="Close add track dialog" onClick={onCancel}>
+            ×
+          </button>
+        </header>
+        <label>
+          TRACK NAME
+          <input
+            autoFocus
+            value={name}
+            maxLength={200}
+            onChange={(event) => onNameChange(event.currentTarget.value)}
+          />
+        </label>
+        <label>
+          TYPE
+          <select
+            value={type}
+            onChange={(event) => onTypeChange(event.target.value as ContentTrackType)}
+          >
+            <option value="video">Video</option>
+            <option value="audio">Audio</option>
+            <option value="dmx">DMX</option>
+            <option value="command">Command</option>
+          </select>
+        </label>
+        <label>
+          OUTPUT TARGET
+          {type === 'video' ? (
+            <select
+              value={videoTargetId}
+              disabled={videoUnavailable}
+              onChange={(event) => onVideoTargetChange(event.target.value)}
+            >
+              {videoTargets.map((target) => (
+                <option key={target.id} value={target.id}>
+                  {target.label}
+                </option>
+              ))}
+              {videoUnavailable && <option value="">No available target</option>}
+            </select>
+          ) : (
+            <select value="default" disabled aria-label="Default routing">
+              <option value="default">Default routing</option>
+            </select>
+          )}
+        </label>
+        <p>
+          {videoUnavailable
+            ? 'Add or free a video output before creating this track.'
+            : 'Routing can be refined from the track controls.'}
+        </p>
+        <footer>
+          <button type="button" onClick={onCancel}>
+            CANCEL
+          </button>
+          <button type="submit" className="primary-button" disabled={videoUnavailable}>
+            ADD TRACK
+          </button>
+        </footer>
+      </form>
+    </div>
   );
 }
 
@@ -922,13 +1121,6 @@ function TimelineRuler({
           {formatTick(((durationTick * BigInt(index)) / 10n).toString()).slice(3, 8)}
         </span>
       ))}
-      <i
-        className="timeline-ruler-playhead"
-        style={{ left: `${percent(tick, durationTick)}%` }}
-        aria-hidden="true"
-      >
-        <span>{scrub.scrubbing ? 'SCRUB' : 'PREVIEW'}</span>
-      </i>
     </button>
   );
 }
@@ -939,10 +1131,13 @@ function TimelineTrack({
   analysisAllowed,
   durationTick,
   selectedClipIds,
+  trackHeight,
   onSelect,
   onDrag,
   onClipContext,
   onTrackContext,
+  onTrackResizeStart,
+  onTrackHeaderResizeStart,
   onTrackPatch,
 }: {
   track: ProjectTrack;
@@ -950,15 +1145,28 @@ function TimelineTrack({
   analysisAllowed: boolean;
   durationTick: bigint;
   selectedClipIds: Set<string>;
+  trackHeight: number;
   onSelect: (clipId: string, additive: boolean) => void;
   onDrag: (clip: MediaClip, mode: DragMode, deltaTick: bigint) => void;
   onClipContext: (pointer: React.MouseEvent, clip: MediaClip) => void;
   onTrackContext: (pointer: React.MouseEvent) => void;
+  onTrackResizeStart: (pointer: React.PointerEvent) => void;
+  onTrackHeaderResizeStart: (pointer: React.PointerEvent) => void;
   onTrackPatch: (patch: Parameters<typeof updateProjectTrack>[3]) => void;
 }) {
   return (
-    <div className={`timeline-track track-${track.type}`}>
+    <div
+      className={`timeline-track track-${track.type}`}
+      style={{ '--track-height': `${trackHeight}px` } as React.CSSProperties}
+    >
       <header onContextMenu={onTrackContext}>
+        <button
+          type="button"
+          className="timeline-track-header-resizer"
+          aria-label="Resize track control column"
+          title="Drag to resize track controls"
+          onPointerDown={onTrackHeaderResizeStart}
+        />
         <span>{track.type.toUpperCase()}</span>
         <strong>{track.name}</strong>
         {track.type === 'video' && (
@@ -968,26 +1176,9 @@ function TimelineTrack({
         )}
         {track.type === 'audio' && track.audio && (
           <div className="audio-track-controls">
-            <button
-              type="button"
-              aria-label={`Mute ${track.name}`}
-              className={track.muted ? 'active' : ''}
-              aria-pressed={Boolean(track.muted)}
-              disabled={track.locked}
-              onClick={() => onTrackPatch({ muted: !track.muted })}
-            >
-              M
-            </button>
-            <button
-              type="button"
-              aria-label={`Solo ${track.name}`}
-              disabled
-              title="Solo is reserved until deterministic solo-bus routing is implemented"
-            >
-              S
-            </button>
             <input
-              aria-label={`${track.name} volume`}
+              aria-label={`${track.name} gain`}
+              className="track-gain"
               type="range"
               min="-96"
               max="12"
@@ -997,6 +1188,21 @@ function TimelineTrack({
               onChange={(change) =>
                 onTrackPatch({
                   audio: { ...track.audio!, gainDb: Number(change.currentTarget.value) },
+                })
+              }
+            />
+            <input
+              aria-label={`${track.name} pan`}
+              className="track-pan"
+              type="range"
+              min="-1"
+              max="1"
+              step="0.01"
+              value={track.audio.pan}
+              disabled={track.locked}
+              onChange={(change) =>
+                onTrackPatch({
+                  audio: { ...track.audio!, pan: Number(change.currentTarget.value) },
                 })
               }
             />
@@ -1017,12 +1223,36 @@ function TimelineTrack({
           </div>
         )}
         {track.type !== 'tempo' && (
-          <>
-            <b>{track.muted ? 'M' : 'ON'}</b>
-            <b>{track.locked ? 'L' : ''}</b>
-          </>
+          <div className="track-quick-controls">
+            <button
+              type="button"
+              aria-label={`Mute ${track.name}`}
+              className={track.muted ? 'active' : ''}
+              aria-pressed={Boolean(track.muted)}
+              disabled={track.locked}
+              onClick={() => onTrackPatch({ muted: !track.muted })}
+            >
+              M
+            </button>
+            <button
+              type="button"
+              aria-label={`Solo ${track.name}`}
+              disabled
+              title="Solo is reserved until deterministic solo-bus routing is implemented"
+            >
+              S
+            </button>
+            {track.locked && <b>L</b>}
+          </div>
         )}
       </header>
+      <button
+        type="button"
+        className="timeline-track-resizer"
+        aria-label={`Resize ${track.name} track`}
+        title="Drag to resize track"
+        onPointerDown={onTrackResizeStart}
+      />
       <div className="timeline-lane">
         {track.type === 'tempo'
           ? track.tempo?.clips.map((clip) => (
@@ -1367,4 +1597,13 @@ function modeLabel(mode: DragMode): string {
     trimStart: 'TRIM IN',
     trimEnd: 'TRIM OUT',
   }[mode];
+}
+
+function defaultTrackName(type: ContentTrackType): string {
+  return {
+    video: 'Video Track',
+    audio: 'Audio Track',
+    dmx: 'DMX Track',
+    command: 'Command Track',
+  }[type];
 }

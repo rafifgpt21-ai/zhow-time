@@ -235,9 +235,10 @@ export function importAndPlaceMedia(
 export function addContentTrack(
   project: ZhowProject,
   eventId: string,
-  type: 'audio' | 'video',
+  type: 'audio' | 'video' | 'dmx' | 'command',
   id = crypto.randomUUID(),
   outputTargetId?: string,
+  name?: string,
 ): ZhowProject {
   return updateEvent(project, eventId, (event) => {
     const nextOutputTargetId =
@@ -255,7 +256,15 @@ export function addContentTrack(
         ...event.tracks,
         {
           id,
-          name: type === 'audio' ? 'Audio Track' : 'Video Track',
+          name:
+            name?.trim() ||
+            ({
+              audio: 'Audio Track',
+              video: 'Video Track',
+              dmx: 'DMX Track',
+              command: 'Command Track',
+            }[type] ??
+              'Track'),
           type,
           enabled: true,
           muted: false,
@@ -263,7 +272,9 @@ export function addContentTrack(
           clips: [],
           ...(type === 'audio'
             ? { audio: { gainDb: 0, pan: 0, outputChannels: [1, 2] } }
-            : { video: createDefaultVideoSettings(nextOutputTargetId) }),
+            : type === 'video'
+              ? { video: createDefaultVideoSettings(nextOutputTargetId) }
+              : {}),
         },
       ],
     };

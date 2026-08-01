@@ -44,7 +44,6 @@ export function PlaybackWorkspace({
 }: PlaybackWorkspaceProps) {
   const connection = useEngineStore((state) => state.connection);
   const snapshot = useEngineStore((state) => state.snapshot);
-  const lastCommandResult = useEngineStore((state) => state.lastCommandResult);
   const sequence = useRef(0n);
   const firstEvent = project.eventGroups.flatMap((group) => group.events)[0] ?? null;
   const [activeGroupId, setActiveGroupId] = useState(project.eventGroups[0]?.id ?? null);
@@ -116,7 +115,7 @@ export function PlaybackWorkspace({
 
   const setMode = (mode: PlaybackMode) => {
     if (mode === 'live' && hasBlocking) {
-      onMessage('Resolve blocking preflight diagnostics before entering Live mode');
+      onMessage('Resolve blocking diagnostics before entering Live mode');
       return;
     }
     void command({ action: 'setMode', mode });
@@ -317,17 +316,11 @@ export function PlaybackWorkspace({
 
       <section className="playback-lower-area">
         <section className="playback-event-detail">
-          <div className="playback-inspect-grid">
-            <EventInspector
-              title={inspected?.id === live?.id ? 'LIVE EVENT' : 'INSPECTED EVENT'}
-              event={inspected}
-              liveEvent={live}
-            />
-            <PreflightSummary
-              diagnostics={diagnostics}
-              lastCommandMessage={lastCommandResult?.message}
-            />
-          </div>
+          <EventInspector
+            title={inspected?.id === live?.id ? 'LIVE EVENT' : 'INSPECTED EVENT'}
+            event={inspected}
+            liveEvent={live}
+          />
           <EventMixer
             event={inspected}
             liveEvent={live}
@@ -520,8 +513,6 @@ function EventInspector({
   event: PlaybackEvent | null;
   liveEvent: PlaybackEvent | null;
 }) {
-  const audioTracks = event?.tracks.filter((track) => track.type === 'audio').length ?? 0;
-  const videoTracks = event?.tracks.filter((track) => track.type === 'video').length ?? 0;
   return (
     <div className="event-inspector playback-event-inspector">
       <span>{title}</span>
@@ -534,50 +525,8 @@ function EventInspector({
         <dd>{event ? formatTick(event.durationTick) : '—'}</dd>
         <dt>Next</dt>
         <dd>{event ? formatNextAction(event.nextAction) : '—'}</dd>
-        <dt>Content</dt>
-        <dd>
-          {audioTracks} audio · {videoTracks} video · {event?.tracks.length ?? 0} total
-        </dd>
-        <dt>Markers</dt>
-        <dd>
-          {event?.markers?.length ?? 0} · {event?.loop ? 'authored loop' : 'no loop'}
-        </dd>
-        <dt>Policy</dt>
-        <dd>Inspection is isolated; PLAY/STAGE changes runtime</dd>
       </dl>
     </div>
-  );
-}
-
-function PreflightSummary({
-  diagnostics,
-  lastCommandMessage,
-}: {
-  diagnostics: Diagnostic[];
-  lastCommandMessage?: string;
-}) {
-  const blocking = diagnostics.filter((item) => item.severity === 'blocking').length;
-  return (
-    <section className="playback-preflight-summary" aria-label="Preflight summary">
-      <header>
-        <span>PREFLIGHT</span>
-        <strong className={blocking ? 'status-fault' : 'status-ok'}>
-          {blocking ? `${blocking} BLOCKING` : 'READY'}
-        </strong>
-      </header>
-      <div>
-        {diagnostics.map((item) => (
-          <p key={item.label} className={`diagnostic-${item.severity}`}>
-            <i aria-hidden="true" />
-            <span>
-              <strong>{item.label}</strong>
-              {item.detail}
-            </span>
-          </p>
-        ))}
-      </div>
-      <output>{lastCommandMessage ?? 'No operator command'}</output>
-    </section>
   );
 }
 

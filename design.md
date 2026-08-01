@@ -379,8 +379,9 @@ The editor may preview a draft, but `SAVE & APPLY` means:
 - Inline numeric fields support direct typing, arrow-key increments, coarse/fine modifiers, and
   expression input where safe.
 - Dragging shows exact delta and snap target in the status bar.
-- Context-sensitive commands appear near the pointer only when requested; permanent tools stay in
-  the toolbar.
+- Context-sensitive commands appear near the pointer only when requested. The Timeline Workspace
+  has no secondary action toolbar: import, event/track creation, markers, loop, preview, edit
+  history, Fit, and Audio Setup are reachable from contextual menus or documented shortcuts.
 - Focus never jumps to another dock because engine telemetry updates.
 - Modals are reserved for destructive confirmation, file-system selection, and blocking migration
   decisions.
@@ -446,6 +447,9 @@ ordinary editing gestures to change live output accidentally.
 - Workspace controls are truthful: a visible enabled control performs its labeled action, a disabled
   control explains why, and a control with no implemented deterministic behavior is not presented as
   functional.
+- State color is carried by tonal surface fills, text, icons, or horizontal indicators. Do not use
+  colored vertical side stripes, `border-left` accents, or left-edge inset shadows on cards, buttons,
+  tabs, rows, badges, or panels; state styling must not change the control's hit region.
 
 #### Playback workspace placement and separation
 
@@ -493,10 +497,18 @@ Preview viewer is muted and may inspect media without claiming to be the engine'
   J/K/L provide reverse, pause, and forward shuttle with visible rate; Left/Right step a frame;
   Shift+Left/Right navigate edit points; I/O set the temporary preview range. Stage, GO Live, Stop
   Live, Preview, Pause Preview, and Stop Preview remain separate commands.
-- The timeline provides pointer-anchored Ctrl+wheel zoom, Fit, horizontal scroll, and Off/Page/
-  Continuous follow modes. Manual scroll or edit suspends Follow instead of fighting the operator.
+- The timeline provides pointer-anchored Ctrl+wheel zoom, Shift+Ctrl+wheel track-height zoom,
+  context-menu Fit, horizontal scroll, and Off/Page/Continuous follow modes. Manual scroll or edit
+  suspends Follow instead of fighting the operator.
   The ruler, markers, authored loop range, preview range, cyan edit/preview cursor, and amber live
   playhead retain distinct semantics.
+- The Events sidebar, Preview/Inspector dock, and video-preview height expose drag splitters. A
+  splitter double-click collapses its sidebar, and the same handle restores it without changing the
+  underlying workspace ownership or command routing.
+- Each timeline track exposes an independent vertical resize handle. Shift+Ctrl+wheel over the
+  timeline changes vertical track density while Ctrl+wheel changes horizontal time zoom.
+- The shared track-control column has a horizontal drag boundary so labels, mute/solo controls, and
+  routing controls can be widened without changing the timeline lane geometry.
 - Primary-button press on an editable ruler seeks immediately; holding and dragging enters Scrub,
   captures the pointer outside the ruler, continuously updates the playhead, time display, waveform/
   filmstrip context, and Preview viewer, then commits the exact release position. The active ruler
@@ -536,9 +548,10 @@ mode, and available command paths. Live-incidental menus never contain GO, outpu
 STOP ALL. Destructive actions are separated and name their scope.
 
 Non-actionable empty space is a true no-op: no custom menu, browser menu, selection change, seek,
-toast, or undo entry. Text-entry controls may retain ordinary editing behavior. A menu with no
-executable action renders nothing. Menus remain inside the window, focus the first valid command,
-support Arrow keys, Home, End, Enter, Escape, and outside-click dismissal, and close after execution.
+toast, or undo entry. Empty timeline track lanes are the intentional exception and open the compact
+Add Track flow. Text-entry controls may retain ordinary editing behavior. A menu with no executable
+action renders nothing. Menus remain inside the window, focus the first valid command, support Arrow
+keys, Home, End, Enter, Escape, and outside-click dismissal, and close after execution.
 
 #### QOL, accessibility, and performance baseline
 

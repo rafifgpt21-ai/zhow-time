@@ -43,8 +43,9 @@ The full product and architecture specification is in [design.md](./design.md).
 - Phase 5 timeline slice with event-local markers, authored loop ranges, Shift multi-selection, and
   bounded undo/redo history.
 - Edit, Rehearsal, and guarded Live modes with explicit simulated-output arming.
-- CPAL/WASAPI output with explicit arming, a wait-free callback queue, multichannel matrix routing,
-  atomic metering, underflow telemetry, and device-fault pause behavior.
+- CPAL/WASAPI output with explicit arming, plus an opt-in CPAL/ASIO low-latency build for
+  multichannel interfaces. Both paths use a wait-free callback queue, matrix routing, atomic
+  metering, underflow telemetry, and device-fault pause behavior.
 - Symphonia media probing plus bounded decode/read-ahead and out-of-callback resampling.
 - Compact audio health/meter panel; video, DMX, and command meters remain simulated.
 - Physical DMX integration is intentionally scheduled after the audio and video engines.
@@ -83,6 +84,27 @@ pnpm tauri:dev
 
 The desktop command first builds `zhow-engine`, then starts Tauri. The shell launches the sibling
 engine executable with a per-session authentication token.
+
+For a local ASIO build on Windows, install the external ASIO SDK and LLVM/Clang, set
+`LIBCLANG_PATH` to the LLVM `bin` directory, and run:
+
+```powershell
+pnpm rust:check:asio
+pnpm tauri:dev:asio
+```
+
+`tauri:dev:asio` rebuilds the native engine with the `asio` feature before starting Tauri. The
+Audio Setup panel will then enumerate ASIO drivers alongside WASAPI. ASIO drivers are exclusive;
+stop transport and disarm outputs before switching profiles.
+
+To create a local release build with ASIO enabled:
+
+```powershell
+pnpm tauri:build:asio
+```
+
+This builds both executables in release mode before running the Tauri build. Installer bundling is
+still disabled; the runnable release binaries are placed under `target\release`.
 
 ## Verification
 

@@ -179,10 +179,6 @@ impl CpalAudioOutput {
             )));
         }
         let sample_rate = config.sample_rate;
-        let buffer_frames = match config.buffer_size {
-            cpal::BufferSize::Fixed(frames) => frames,
-            cpal::BufferSize::Default => 0,
-        };
         let capacity = queue_frames
             .max(1)
             .checked_mul(usize::from(channels))
@@ -202,6 +198,13 @@ impl CpalAudioOutput {
         stream
             .play()
             .map_err(|error| AudioError::Device(error.to_string()))?;
+        // ASIO resolves `BufferSize::Default` to the driver's preferred buffer only when the
+        // stream is created. Query the stream after creation so telemetry and latency display the
+        // actual buffer rather than reporting zero for a valid ASIO default.
+        let buffer_frames = stream.buffer_size().unwrap_or(match config.buffer_size {
+            cpal::BufferSize::Fixed(frames) => frames,
+            cpal::BufferSize::Default => 0,
+        });
         let device_id = device
             .id()
             .map_err(|error| AudioError::Device(error.to_string()))?
@@ -212,7 +215,7 @@ impl CpalAudioOutput {
             stream,
             producer,
             shared,
-            backend: host.id().name().into(),
+            backend: host.id().name().to_ascii_lowercase(),
             device_id,
             device_name,
             sample_rate,
@@ -321,7 +324,7 @@ pub fn enumerate_output_devices_detailed() -> Result<AudioDeviceInventory, Audio
         let default_id = host
             .default_output_device()
             .and_then(|device| device.id().ok())
-            .map(|id| id.to_string());
+            .map(|id| id.id().to_owned());
         let devices = host
             .output_devices()
             .map_err(|error| AudioError::Device(error.to_string()))?;
@@ -329,16 +332,29 @@ pub fn enumerate_output_devices_detailed() -> Result<AudioDeviceInventory, Audio
             let native_id = device
                 .id()
                 .map_err(|error| AudioError::Device(error.to_string()))?
-                .to_string();
+                .id()
+                .to_owned();
             let default = device
                 .default_output_config()
                 .map_err(|error| AudioError::Device(error.to_string()))?;
-            let default_format = sample_format_name(default.sample_format()).to_owned();
-            let default_rate = default.sample_rate();
-            let default_channels = default.channels();
-            let stream_options = device
+            let supported_configs = device
                 .supported_output_configs()
                 .map_err(|error| AudioError::Device(error.to_string()))?
+                .collect::<Vec<_>>();
+            let Some(default_rate) = effective_default_sample_rate(
+                default.sample_rate(),
+                &supported_configs,
+                default.channels(),
+                default.sample_format(),
+            ) else {
+                // A driver with no discoverable sample rate cannot be opened by CPAL. This is
+                // seen with ASIO drivers that expose no usable output format until configured.
+                continue;
+            };
+            let default_format = sample_format_name(default.sample_format()).to_owned();
+            let default_channels = default.channels();
+            let stream_options = supported_configs
+                .into_iter()
                 .map(|config| {
                     let (minimum_buffer_frames, maximum_buffer_frames) =
                         supported_buffer_range(config.buffer_size());
@@ -451,12 +467,48 @@ fn resolve_profile_device(profile: &AudioProfile) -> Result<(Host, Device), Audi
         .device_id
         .strip_prefix(&format!("{}:", profile.backend))
         .ok_or_else(|| AudioError::Device("audio device ID does not match its backend".into()))?;
+    let legacy_native_id = native_id
+        .strip_prefix(&format!("{}:", profile.backend))
+        .unwrap_or(native_id);
     let device = host
         .output_devices()
         .map_err(|error| AudioError::Device(error.to_string()))?
-        .find(|device| device.id().is_ok_and(|id| id.to_string() == native_id))
+        .find(|device| {
+            device.id().is_ok_and(|id| {
+                // New profiles store CPAL's backend-specific ID. Also accept the old
+                // double-prefixed form so users do not lose a saved device when upgrading.
+                id.id() == native_id
+                    || id.id() == legacy_native_id
+                    || id.to_string() == profile.device_id
+            })
+        })
         .ok_or_else(|| AudioError::Device("selected output device is unavailable".into()))?;
     Ok((host, device))
+}
+
+fn effective_default_sample_rate(
+    default_rate: u32,
+    supported_configs: &[cpal::SupportedStreamConfigRange],
+    default_channels: u16,
+    default_format: SampleFormat,
+) -> Option<u32> {
+    if default_rate > 0 {
+        return Some(default_rate);
+    }
+    supported_configs
+        .iter()
+        .find(|config| {
+            config.channels() == default_channels
+                && config.sample_format() == default_format
+                && config.min_sample_rate() > 0
+        })
+        .map(|config| config.min_sample_rate())
+        .or_else(|| {
+            supported_configs
+                .iter()
+                .find(|config| config.min_sample_rate() > 0)
+                .map(|config| config.min_sample_rate())
+        })
 }
 
 fn buffer_supported(supported: &SupportedBufferSize, requested: Option<u32>) -> bool {
@@ -662,6 +714,44 @@ mod tests {
         };
 
         assert!(validate_profile(&profile).is_err());
+    }
+
+    #[test]
+    fn asio_zero_default_rate_uses_a_discoverable_supported_rate() {
+        let supported = vec![cpal::SupportedStreamConfigRange::new(
+            2,
+            48_000,
+            48_000,
+            SupportedBufferSize::Range {
+                min: 64,
+                max: 1_024,
+            },
+            SampleFormat::F32,
+        )];
+
+        assert_eq!(
+            effective_default_sample_rate(0, &supported, 2, SampleFormat::F32),
+            Some(48_000)
+        );
+    }
+
+    #[test]
+    fn asio_zero_default_rate_falls_back_to_any_supported_output_rate() {
+        let supported = vec![cpal::SupportedStreamConfigRange::new(
+            8,
+            96_000,
+            96_000,
+            SupportedBufferSize::Range {
+                min: 32,
+                max: 2_048,
+            },
+            SampleFormat::I32,
+        )];
+
+        assert_eq!(
+            effective_default_sample_rate(0, &supported, 2, SampleFormat::F32),
+            Some(96_000)
+        );
     }
 
     #[test]

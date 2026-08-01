@@ -33,10 +33,11 @@ describe('App', () => {
 
     await user.click(screen.getByRole('button', { name: 'Create Demo Show' }));
     expect((await screen.findAllByText('House Open')).length).toBeGreaterThan(0);
-    expect(screen.getByText('DMX safety boundary')).toBeVisible();
+    expect(screen.queryByText('DMX safety boundary')).not.toBeInTheDocument();
 
     await user.keyboard('{Control>}2{/Control}');
-    expect(await screen.findByLabelText('Timeline follow mode')).toBeVisible();
+    expect(await screen.findByText('CLIP INSPECTOR')).toBeVisible();
+    expect(screen.queryByLabelText('Timeline follow mode')).not.toBeInTheDocument();
     expect(localStorage.getItem('zhowtime.workspace.v1')).toBe('timeline');
 
     await user.click(screen.getByRole('button', { name: /ASSETS/ }));

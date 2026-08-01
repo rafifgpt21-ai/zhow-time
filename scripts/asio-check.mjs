@@ -8,9 +8,13 @@ if (process.platform !== 'win32') {
   process.exit(1);
 }
 
-if (!process.env.LIBCLANG_PATH) {
+const libclangPath = process.env.LIBCLANG_PATH;
+if (
+  !libclangPath ||
+  (!existsSync(join(libclangPath, 'libclang.dll')) && !existsSync(join(libclangPath, 'clang.dll')))
+) {
   console.error(
-    'LIBCLANG_PATH is required for the optional ASIO build. Point it to the LLVM bin directory.',
+    'LIBCLANG_PATH must point to an LLVM bin directory containing libclang.dll (or clang.dll).',
   );
   process.exit(1);
 }
