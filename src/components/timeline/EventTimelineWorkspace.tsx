@@ -5,27 +5,39 @@ import { formatTick, PROJECT_TICKS_PER_SECOND } from '../../protocol/engine';
 import {
   addContentTrack,
   addMarker,
+  addTempoClip,
+  addTempoTrack,
   addPlaybackEvent,
   availableVideoOutputTargets,
   clearLoopRange,
   duplicateMediaClip,
   importAndPlaceMedia,
+  mediaClipDragPatch,
   removeMediaClip,
   removeMediaClips,
   removeMarker,
-  snapTimelineTick,
+  removeTempoClip,
   splitClipAtPlayhead,
   setLoopRange,
   updateMediaClip,
   updatePlaybackEvent,
   updateProjectTrack,
+  updateTempoClip,
   type TimelineSelection,
 } from '../../domain/timeline';
+import {
+  bpmFromTempoClip,
+  buildTempoGridLines,
+  microsecondsPerQuarterFromBpm,
+  snapToTempoGrid,
+  type TempoGridLine,
+} from '../../domain/tempoGrid';
 import type {
   MediaClip,
   PlaybackEvent,
   ProjectAsset,
   ProjectTrack,
+  TempoClip,
   ZhowProject,
 } from '../../domain/project';
 import { usePreviewTransport } from '../../engine/previewTransport';
@@ -47,6 +59,17 @@ interface EventTimelineWorkspaceProps {
 
 type DragMode = 'move' | 'trimStart' | 'trimEnd';
 type ContentTrackType = 'video' | 'audio' | 'dmx' | 'command';
+type TempoDragMode = 'move' | 'trimStart' | 'trimEnd';
+
+interface TempoDialogState {
+  trackId: string;
+  clipId?: string;
+  startTick: string;
+  durationTick: string;
+  bpm: number;
+  timeSignatureNumerator: number;
+  timeSignatureDenominator: TempoClip['timeSignatureDenominator'];
+}
 
 type ResizeTarget =
   | { kind: 'events'; startX: number; initial: number }
@@ -87,6 +110,8 @@ export function EventTimelineWorkspace({
   const [cueOutTick, setCueOutTick] = useState<bigint | null>(null);
   const [importing, setImporting] = useState(false);
   const [isScrubbing, setIsScrubbing] = useState(false);
+  const [selectedTempoClipId, setSelectedTempoClipId] = useState<string | null>(null);
+  const [tempoDialog, setTempoDialog] = useState<TempoDialogState | null>(null);
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
   const [addTrackDialogOpen, setAddTrackDialogOpen] = useState(false);
   const [addTrackName, setAddTrackName] = useState('Audio Track');
@@ -343,33 +368,148 @@ export function EventTimelineWorkspace({
 
   const commitDrag = (track: ProjectTrack, clip: MediaClip, mode: DragMode, deltaTick: bigint) => {
     const draggedSelection = { eventId: event.id, trackId: track.id, clipId: clip.id };
-    const start = BigInt(clip.startTick);
-    const clipDuration = BigInt(clip.durationTick);
     try {
-      let patch: Partial<MediaClip>;
-      if (mode === 'move') {
-        const requested = clamp(start + deltaTick, 0n, duration - clipDuration);
-        patch = { startTick: snapTimelineTick(event, track, requested).toString() };
-      } else if (mode === 'trimEnd') {
-        const requestedEnd = clamp(start + clipDuration + deltaTick, start + 1n, duration);
-        const snappedEnd = snapTimelineTick(event, track, requestedEnd);
-        patch = { durationTick: (snappedEnd > start ? snappedEnd - start : 1n).toString() };
-      } else {
-        const requestedStart = clamp(start + deltaTick, 0n, start + clipDuration - 1n);
-        const snappedStart = snapTimelineTick(event, track, requestedStart);
-        const appliedStart = clamp(snappedStart, 0n, start + clipDuration - 1n);
-        const movedBy = appliedStart - start;
-        patch = {
-          startTick: appliedStart.toString(),
-          durationTick: (clipDuration - movedBy).toString(),
-          sourceInTick: (BigInt(clip.sourceInTick) + movedBy).toString(),
-        };
-      }
+      const patch = mediaClipDragPatch(event, track, clip, mode, deltaTick);
       commitProject(updateMediaClip(project, draggedSelection, patch));
     } catch (error) {
       onMessage(error instanceof Error ? error.message : 'Clip edit failed');
     }
   };
+
+  const openTempoDialog = (
+    track: ProjectTrack,
+    clip?: TempoClip,
+    requestedStart = playheadTick,
+  ) => {
+    const start = clip
+      ? BigInt(clip.startTick)
+      : snapToTempoGrid(event, clamp(requestedStart, 0n, duration - 1n), 'bar');
+    const bpm = clip ? bpmFromTempoClip(clip) : 120;
+    const numerator = clip?.timeSignatureNumerator ?? 4;
+    const denominator = clip?.timeSignatureDenominator ?? 4;
+    setSelectedTempoClipId(clip?.id ?? null);
+    setTempoDialog({
+      trackId: track.id,
+      clipId: clip?.id,
+      startTick: start.toString(),
+      durationTick:
+        clip?.durationTick ?? defaultTempoDuration(duration, start, bpm, numerator, denominator),
+      bpm,
+      timeSignatureNumerator: numerator,
+      timeSignatureDenominator: denominator,
+    });
+  };
+
+  const commitTempoDrag = (
+    track: ProjectTrack,
+    clip: TempoClip,
+    mode: TempoDragMode,
+    deltaTick: bigint,
+  ) => {
+    const clips = (track.tempo?.clips ?? [])
+      .slice()
+      .sort((left, right) => Number(BigInt(left.startTick) - BigInt(right.startTick)));
+    const index = clips.findIndex((candidate) => candidate.id === clip.id);
+    const previous = index > 0 ? clips[index - 1] : undefined;
+    const next = index >= 0 && index + 1 < clips.length ? clips[index + 1] : undefined;
+    const start = BigInt(clip.startTick);
+    const end = start + BigInt(clip.durationTick);
+    const previousEnd = previous ? BigInt(previous.startTick) + BigInt(previous.durationTick) : 0n;
+    const nextStart = next ? BigInt(next.startTick) : duration;
+    try {
+      let patch: Parameters<typeof updateTempoClip>[4];
+      if (mode === 'move') {
+        const requested = snapToTempoGrid(event, clamp(start + deltaTick, 0n, duration), 'beat');
+        const latestStart = nextStart - BigInt(clip.durationTick);
+        patch = { startTick: clamp(requested, previousEnd, latestStart).toString() };
+      } else if (mode === 'trimEnd') {
+        const requested = snapToTempoGrid(
+          event,
+          clamp(end + deltaTick, start + 1n, duration),
+          'beat',
+        );
+        const appliedEnd = clamp(requested, start + 1n, nextStart);
+        patch = { durationTick: (appliedEnd - start).toString() };
+      } else {
+        const requested = snapToTempoGrid(event, clamp(start + deltaTick, 0n, end - 1n), 'beat');
+        const appliedStart = clamp(requested, previousEnd, end - 1n);
+        patch = {
+          startTick: appliedStart.toString(),
+          durationTick: (end - appliedStart).toString(),
+        };
+      }
+      commitProject(updateTempoClip(project, event.id, track.id, clip.id, patch));
+    } catch (error) {
+      onMessage(error instanceof Error ? error.message : 'Tempo block edit failed');
+    }
+  };
+
+  const openTempoContext = (pointer: React.MouseEvent, track: ProjectTrack, clip: TempoClip) => {
+    pointer.preventDefault();
+    pointer.stopPropagation();
+    setSelectedTempoClipId(clip.id);
+    setContextMenu({
+      x: pointer.clientX,
+      y: pointer.clientY,
+      label: `${bpmFromTempoClip(clip)} BPM · ${clip.timeSignatureNumerator}/${clip.timeSignatureDenominator}`,
+      items: [
+        {
+          id: 'edit-tempo',
+          label: 'Edit tempo block…',
+          disabled: track.locked,
+          onSelect: () => openTempoDialog(track, clip),
+        },
+        {
+          id: 'add-tempo',
+          label: 'Add tempo block here…',
+          separatorBefore: true,
+          disabled: track.locked,
+          onSelect: () => openTempoDialog(track, undefined, playheadTick),
+        },
+        {
+          id: 'delete-tempo',
+          label: 'Delete tempo block',
+          danger: true,
+          separatorBefore: true,
+          disabled: track.locked,
+          onSelect: () => {
+            commitProject(removeTempoClip(project, event.id, track.id, clip.id));
+            setSelectedTempoClipId(null);
+          },
+        },
+      ],
+    });
+  };
+
+  const saveTempoDialog = () => {
+    if (!tempoDialog) return;
+    try {
+      const startTick = BigInt(tempoDialog.startTick);
+      const durationTick = BigInt(tempoDialog.durationTick);
+      const patch = {
+        startTick: startTick.toString(),
+        durationTick: durationTick.toString(),
+        microsecondsPerQuarter: microsecondsPerQuarterFromBpm(tempoDialog.bpm),
+        timeSignatureNumerator: tempoDialog.timeSignatureNumerator,
+        timeSignatureDenominator: tempoDialog.timeSignatureDenominator,
+      } satisfies Parameters<typeof updateTempoClip>[4];
+      const nextProject = tempoDialog.clipId
+        ? updateTempoClip(project, event.id, tempoDialog.trackId, tempoDialog.clipId, patch)
+        : addTempoClip(project, event.id, tempoDialog.trackId, {
+            startTick,
+            durationTick,
+            bpm: tempoDialog.bpm,
+            timeSignatureNumerator: tempoDialog.timeSignatureNumerator,
+            timeSignatureDenominator: tempoDialog.timeSignatureDenominator,
+          });
+      commitProject(nextProject);
+      setTempoDialog(null);
+    } catch (error) {
+      onMessage(error instanceof Error ? error.message : 'Tempo block could not be saved');
+    }
+  };
+
+  const tempoGridLines = buildTempoGridLines(event, 'sixteenth');
 
   const openClipContext = (pointer: React.MouseEvent, track: ProjectTrack, clip: MediaClip) => {
     pointer.preventDefault();
@@ -442,6 +582,23 @@ export function EventTimelineWorkspace({
   const openTrackContext = (pointer: React.MouseEvent, track: ProjectTrack) => {
     pointer.preventDefault();
     pointer.stopPropagation();
+    if (track.type === 'tempo') {
+      setContextMenu({
+        x: pointer.clientX,
+        y: pointer.clientY,
+        label: `${event.name} tempo`,
+        items: [
+          {
+            id: 'add-tempo',
+            label: 'Add tempo block here…',
+            disabled: track.locked,
+            onSelect: () => openTempoDialog(track, undefined, playheadTick),
+          },
+        ],
+      });
+      return;
+    }
+    const editSnapEnabled = Boolean(track.gridPolicy?.editSnap);
     setContextMenu({
       x: pointer.clientX,
       y: pointer.clientY,
@@ -473,6 +630,22 @@ export function EventTimelineWorkspace({
             ),
         },
         {
+          id: 'edit-snap',
+          label: editSnapEnabled ? 'Disable beat snap' : 'Enable beat snap',
+          detail: track.gridPolicy?.division ?? 'beat',
+          separatorBefore: true,
+          disabled: track.locked,
+          onSelect: () =>
+            commitProject(
+              updateProjectTrack(project, event.id, track.id, {
+                gridPolicy: {
+                  ...(track.gridPolicy ?? defaultGridPolicy()),
+                  editSnap: !editSnapEnabled,
+                },
+              }),
+            ),
+        },
+        {
           id: 'add-track',
           label: 'Add track…',
           detail: 'Name · type · output',
@@ -501,7 +674,7 @@ export function EventTimelineWorkspace({
         {
           id: 'seek',
           label: 'Move preview cursor here',
-          onSelect: () => preview.seek(tick),
+          onSelect: () => preview.seek(snapToTempoGrid(event, tick, 'beat')),
         },
         {
           id: 'marker',
@@ -535,6 +708,7 @@ export function EventTimelineWorkspace({
 
   const openTimelineContext = (pointer: React.MouseEvent) => {
     pointer.preventDefault();
+    const tempoTrack = event.tracks.find((track) => track.type === 'tempo');
     setContextMenu({
       x: pointer.clientX,
       y: pointer.clientY,
@@ -569,6 +743,21 @@ export function EventTimelineWorkspace({
           onSelect: () => {
             setAddTrackName(defaultTrackName(addTrackType));
             setAddTrackDialogOpen(true);
+          },
+        },
+        {
+          id: tempoTrack ? 'add-tempo-block' : 'add-tempo-track',
+          label: tempoTrack ? 'Add tempo block here…' : 'Add Tempo Track',
+          detail: tempoTrack ? 'BPM · meter · range' : 'Pinned above content',
+          onSelect: () => {
+            if (tempoTrack) openTempoDialog(tempoTrack, undefined, playheadTick);
+            else {
+              try {
+                commitProject(addTempoTrack(project, event.id));
+              } catch (error) {
+                onMessage(error instanceof Error ? error.message : 'Tempo Track creation failed');
+              }
+            }
           },
         },
         {
@@ -659,12 +848,17 @@ export function EventTimelineWorkspace({
       analysisAllowed={!outputsArmed}
       assets={project.assets}
       durationTick={duration}
+      gridLines={tempoGridLines}
       key={track.id}
       selectedClipIds={selectedClipIds}
+      selectedTempoClipId={selectedTempoClipId}
       track={track}
       trackHeight={(trackHeights[track.id] ?? (track.type === 'tempo' ? 43 : 58)) * trackZoom}
       onTrackResizeStart={(pointer) => beginTrackResize(track, pointer)}
       onTrackHeaderResizeStart={beginTrackHeaderResize}
+      onTempoSelect={(clipId) => setSelectedTempoClipId(clipId)}
+      onTempoDrag={(clip, mode, delta) => commitTempoDrag(track, clip, mode, delta)}
+      onTempoContext={(pointer, clip) => openTempoContext(pointer, track, clip)}
       onSelect={(clipId, additive) => {
         setSelection({ eventId: event.id, trackId: track.id, clipId });
         setSelectedClipIds((current) => {
@@ -721,6 +915,8 @@ export function EventTimelineWorkspace({
                   setEventId(candidate.id);
                   setSelection(null);
                   setSelectedClipIds(new Set());
+                  setSelectedTempoClipId(null);
+                  setTempoDialog(null);
                   preview.stop();
                   preview.seek(0n);
                 }}
@@ -773,16 +969,18 @@ export function EventTimelineWorkspace({
           <div className="timeline-surface" style={{ width: `${zoom * 100}%` }}>
             <TimelineRuler
               durationTick={duration}
+              gridLines={tempoGridLines}
               loop={event.loop}
               markers={event.markers}
               tick={playheadTick}
-              onSeek={preview.seek}
+              onSeek={(tick) => preview.seek(snapToTempoGrid(event, tick, 'beat'))}
               onScrubStateChange={(active) => {
                 setIsScrubbing(active);
                 if (active && preview.state === 'playing') preview.pause();
               }}
               onContext={openRulerContext}
             />
+            {tempoTracks.map(renderTrack)}
             <div className="timeline-track-section video-track-section">
               <div className="timeline-section-heading">VIDEO OUTPUTS · ONE TRACK PER TARGET</div>
               {videoTracks.length > 0 ? (
@@ -795,7 +993,6 @@ export function EventTimelineWorkspace({
               <div className="timeline-section-heading">
                 DAW AUDIO TRACKS · ROUTING / GAIN / PAN
               </div>
-              {tempoTracks.map(renderTrack)}
               {audioTracks.length > 0 ? (
                 audioTracks.map(renderTrack)
               ) : (
@@ -891,8 +1088,121 @@ export function EventTimelineWorkspace({
         onCancel={() => setAddTrackDialogOpen(false)}
         onCreate={addTrack}
       />
+      <TempoClipDialog
+        state={tempoDialog}
+        onChange={setTempoDialog}
+        onCancel={() => setTempoDialog(null)}
+        onSave={saveTempoDialog}
+      />
       <ContextMenu menu={contextMenu} onClose={() => setContextMenu(null)} />
     </section>
+  );
+}
+
+function TempoClipDialog({
+  state,
+  onChange,
+  onCancel,
+  onSave,
+}: {
+  state: TempoDialogState | null;
+  onChange: (state: TempoDialogState) => void;
+  onCancel: () => void;
+  onSave: () => void;
+}) {
+  if (!state) return null;
+  return (
+    <div className="dialog-backdrop tempo-dialog-backdrop" role="presentation">
+      <form
+        className="tempo-clip-dialog"
+        onSubmit={(event) => {
+          event.preventDefault();
+          onSave();
+        }}
+      >
+        <header>
+          <div>
+            <span>TEMPO CLIP</span>
+            <strong>{state.clipId ? 'Edit musical region' : 'Add musical region'}</strong>
+          </div>
+          <button type="button" aria-label="Close tempo dialog" onClick={onCancel}>
+            ×
+          </button>
+        </header>
+        <div className="tempo-dialog-grid">
+          <label>
+            START
+            <TickInput
+              value={state.startTick}
+              onCommit={(startTick) => onChange({ ...state, startTick })}
+            />
+          </label>
+          <label>
+            DURATION
+            <TickInput
+              value={state.durationTick}
+              minimum={1 / Number(PROJECT_TICKS_PER_SECOND)}
+              onCommit={(durationTick) => onChange({ ...state, durationTick })}
+            />
+          </label>
+          <label>
+            BPM
+            <input
+              type="number"
+              min="1"
+              max="6000"
+              step="1"
+              value={state.bpm}
+              onChange={(event) => onChange({ ...state, bpm: Number(event.target.value) })}
+            />
+          </label>
+          <label>
+            BEATS / BAR
+            <select
+              value={state.timeSignatureNumerator}
+              onChange={(event) =>
+                onChange({ ...state, timeSignatureNumerator: Number(event.target.value) })
+              }
+            >
+              {Array.from({ length: 16 }, (_, index) => index + 1).map((value) => (
+                <option key={value} value={value}>
+                  {value}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            BEAT VALUE
+            <select
+              value={state.timeSignatureDenominator}
+              onChange={(event) =>
+                onChange({
+                  ...state,
+                  timeSignatureDenominator: Number(
+                    event.target.value,
+                  ) as TempoClip['timeSignatureDenominator'],
+                })
+              }
+            >
+              {[1, 2, 4, 8, 16, 32].map((value) => (
+                <option key={value} value={value}>
+                  {value}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+        <p>Tempo blocks define the musical grid beneath their range. Gaps remain absolute time.</p>
+        <footer>
+          <button type="button" onClick={onCancel}>
+            CANCEL
+          </button>
+          <button type="submit" className="primary-button">
+            SAVE TEMPO
+          </button>
+        </footer>
+      </form>
+    </div>
   );
 }
 
@@ -1050,6 +1360,7 @@ function EventSettings({
 
 function TimelineRuler({
   durationTick,
+  gridLines,
   loop,
   markers,
   tick,
@@ -1058,6 +1369,7 @@ function TimelineRuler({
   onContext,
 }: {
   durationTick: bigint;
+  gridLines: TempoGridLine[];
   loop?: PlaybackEvent['loop'];
   markers?: PlaybackEvent['markers'];
   tick: bigint;
@@ -1100,6 +1412,16 @@ function TimelineRuler({
           }}
         />
       )}
+      {gridLines.map((line) => (
+        <i
+          className={`timeline-ruler-grid-line grid-${line.kind}`}
+          key={`${line.clipId}:${line.tick.toString()}`}
+          style={{ left: `${percent(line.tick, durationTick)}%` }}
+          title={line.kind === 'bar' ? `Bar ${line.barNumber}` : undefined}
+        >
+          {line.kind === 'bar' && <span>{line.barNumber}</span>}
+        </i>
+      ))}
       {markers?.map((marker) => (
         <i
           className="timeline-marker"
@@ -1130,7 +1452,9 @@ function TimelineTrack({
   assets,
   analysisAllowed,
   durationTick,
+  gridLines,
   selectedClipIds,
+  selectedTempoClipId,
   trackHeight,
   onSelect,
   onDrag,
@@ -1138,13 +1462,18 @@ function TimelineTrack({
   onTrackContext,
   onTrackResizeStart,
   onTrackHeaderResizeStart,
+  onTempoSelect,
+  onTempoDrag,
+  onTempoContext,
   onTrackPatch,
 }: {
   track: ProjectTrack;
   assets: ProjectAsset[];
   analysisAllowed: boolean;
   durationTick: bigint;
+  gridLines: TempoGridLine[];
   selectedClipIds: Set<string>;
+  selectedTempoClipId: string | null;
   trackHeight: number;
   onSelect: (clipId: string, additive: boolean) => void;
   onDrag: (clip: MediaClip, mode: DragMode, deltaTick: bigint) => void;
@@ -1152,6 +1481,9 @@ function TimelineTrack({
   onTrackContext: (pointer: React.MouseEvent) => void;
   onTrackResizeStart: (pointer: React.PointerEvent) => void;
   onTrackHeaderResizeStart: (pointer: React.PointerEvent) => void;
+  onTempoSelect: (clipId: string) => void;
+  onTempoDrag: (clip: TempoClip, mode: TempoDragMode, deltaTick: bigint) => void;
+  onTempoContext: (pointer: React.MouseEvent, clip: TempoClip) => void;
   onTrackPatch: (patch: Parameters<typeof updateProjectTrack>[3]) => void;
 }) {
   return (
@@ -1167,7 +1499,7 @@ function TimelineTrack({
           title="Drag to resize track controls"
           onPointerDown={onTrackHeaderResizeStart}
         />
-        <span>{track.type.toUpperCase()}</span>
+        <span>{track.type === 'tempo' ? 'TEMPO /' : track.type.toUpperCase()}</span>
         <strong>{track.name}</strong>
         {track.type === 'video' && (
           <small className="video-output-binding">
@@ -1254,21 +1586,18 @@ function TimelineTrack({
         onPointerDown={onTrackResizeStart}
       />
       <div className="timeline-lane">
+        <TempoGridOverlay durationTick={durationTick} lines={gridLines} />
         {track.type === 'tempo'
           ? track.tempo?.clips.map((clip) => (
-              <div
-                className="tempo-region"
+              <TempoClipView
+                clip={clip}
+                durationTick={durationTick}
+                selected={selectedTempoClipId === clip.id}
                 key={clip.id}
-                style={{
-                  left: `${percent(BigInt(clip.startTick), durationTick)}%`,
-                  width: `${percent(BigInt(clip.durationTick), durationTick)}%`,
-                }}
-              >
-                <strong>{Math.round(60_000_000 / clip.microsecondsPerQuarter)} BPM</strong>
-                <span>
-                  {clip.timeSignatureNumerator}/{clip.timeSignatureDenominator}
-                </span>
-              </div>
+                onSelect={() => onTempoSelect(clip.id)}
+                onDrag={(mode, delta) => onTempoDrag(clip, mode, delta)}
+                onContext={(pointer) => onTempoContext(pointer, clip)}
+              />
             ))
           : track.clips?.map((clip) => {
               const asset = assets.find((candidate) => candidate.id === clip.assetId);
@@ -1287,6 +1616,135 @@ function TimelineTrack({
               );
             })}
       </div>
+    </div>
+  );
+}
+
+function TempoGridOverlay({
+  durationTick,
+  lines,
+}: {
+  durationTick: bigint;
+  lines: TempoGridLine[];
+}) {
+  return (
+    <div className="timeline-musical-grid" aria-hidden="true">
+      {lines.map((line) => (
+        <i
+          className={`timeline-grid-line grid-${line.kind}`}
+          key={`${line.clipId}:${line.tick.toString()}`}
+          style={{ left: `${percent(line.tick, durationTick)}%` }}
+        />
+      ))}
+    </div>
+  );
+}
+
+function TempoClipView({
+  clip,
+  durationTick,
+  selected,
+  onSelect,
+  onDrag,
+  onContext,
+}: {
+  clip: TempoClip;
+  durationTick: bigint;
+  selected: boolean;
+  onSelect: () => void;
+  onDrag: (mode: TempoDragMode, deltaTick: bigint) => void;
+  onContext: (pointer: React.MouseEvent) => void;
+}) {
+  const begin = (event: React.PointerEvent, mode: TempoDragMode) => {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    event.stopPropagation();
+    onSelect();
+    const lane = event.currentTarget.closest('.timeline-lane');
+    const clipElement = event.currentTarget.closest('.tempo-region');
+    if (!(lane instanceof HTMLElement) || !(clipElement instanceof HTMLElement)) return;
+    const pointerId = event.pointerId;
+    const startX = event.clientX;
+    const width = lane.getBoundingClientRect().width;
+    const originalWidth = clipElement.getBoundingClientRect().width;
+    let moved = false;
+    let latestDelta = 0n;
+    clipElement.setPointerCapture(pointerId);
+
+    const resetVisual = () => {
+      clipElement.classList.remove('dragging', `drag-${mode}`);
+      clipElement.style.removeProperty('transform');
+      clipElement.style.removeProperty('width');
+    };
+    const cleanup = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onCancel);
+      window.removeEventListener('keydown', onKeyDown);
+      resetVisual();
+      if (clipElement.hasPointerCapture(pointerId)) clipElement.releasePointerCapture(pointerId);
+    };
+    const onMove = (pointer: PointerEvent) => {
+      if (pointer.pointerId !== pointerId) return;
+      const deltaPx = pointer.clientX - startX;
+      if (!moved && Math.abs(deltaPx) < 3) return;
+      moved = true;
+      latestDelta = BigInt(Math.round((deltaPx / width) * Number(durationTick)));
+      clipElement.classList.add('dragging', `drag-${mode}`);
+      if (mode === 'move') {
+        clipElement.style.transform = `translate3d(${deltaPx}px, 0, 0)`;
+      } else if (mode === 'trimEnd') {
+        clipElement.style.width = `${Math.max(8, originalWidth + deltaPx)}px`;
+      } else {
+        const appliedPx = Math.min(originalWidth - 8, deltaPx);
+        clipElement.style.transform = `translate3d(${appliedPx}px, 0, 0)`;
+        clipElement.style.width = `${Math.max(8, originalWidth - appliedPx)}px`;
+      }
+    };
+    const onUp = (pointer: PointerEvent) => {
+      if (pointer.pointerId !== pointerId) return;
+      cleanup();
+      if (moved) onDrag(mode, latestDelta);
+    };
+    const onCancel = (pointer: PointerEvent) => {
+      if (pointer.pointerId === pointerId) cleanup();
+    };
+    const onKeyDown = (key: KeyboardEvent) => {
+      if (key.key !== 'Escape') return;
+      key.preventDefault();
+      cleanup();
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onCancel);
+    window.addEventListener('keydown', onKeyDown);
+  };
+
+  return (
+    <div
+      className={`tempo-region${selected ? ' selected' : ''}`}
+      role="button"
+      tabIndex={0}
+      style={{
+        left: `${percent(BigInt(clip.startTick), durationTick)}%`,
+        width: `${percent(BigInt(clip.durationTick), durationTick)}%`,
+      }}
+      aria-label={`${bpmFromTempoClip(clip)} BPM, ${clip.timeSignatureNumerator}/${clip.timeSignatureDenominator}`}
+      onPointerDown={(event) => begin(event, 'move')}
+      onContextMenu={onContext}
+      onKeyDown={(event) => {
+        if (event.key === 'Enter' || event.key === ' ') onSelect();
+      }}
+    >
+      <i
+        className="tempo-handle handle-start"
+        onPointerDown={(event) => begin(event, 'trimStart')}
+      />
+      <strong>{bpmFromTempoClip(clip)} BPM</strong>
+      <span>
+        {clip.timeSignatureNumerator}/{clip.timeSignatureDenominator}
+      </span>
+      <i className="tempo-handle handle-end" onPointerDown={(event) => begin(event, 'trimEnd')} />
     </div>
   );
 }
@@ -1336,6 +1794,7 @@ function MediaClipView({
     const cleanup = () => {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onCancel);
       window.removeEventListener('keydown', onKeyDown);
       resetVisual();
       if (clipElement.hasPointerCapture(pointerId)) clipElement.releasePointerCapture(pointerId);
@@ -1367,6 +1826,9 @@ function MediaClipView({
       cleanup();
       if (moved) onDrag(mode, latestDelta);
     };
+    const onCancel = (pointer: PointerEvent) => {
+      if (pointer.pointerId === pointerId) cleanup();
+    };
     const onKeyDown = (key: KeyboardEvent) => {
       if (key.key !== 'Escape') return;
       key.preventDefault();
@@ -1374,6 +1836,7 @@ function MediaClipView({
     };
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onCancel);
     window.addEventListener('keydown', onKeyDown);
   };
   return (
@@ -1597,6 +2060,30 @@ function modeLabel(mode: DragMode): string {
     trimStart: 'TRIM IN',
     trimEnd: 'TRIM OUT',
   }[mode];
+}
+
+function defaultTempoDuration(
+  eventDuration: bigint,
+  start: bigint,
+  bpm: number,
+  numerator: number,
+  denominator: TempoClip['timeSignatureDenominator'],
+): string {
+  const microseconds = BigInt(Math.round(60_000_000 / Math.max(1, bpm)));
+  const quarterTicks = (PROJECT_TICKS_PER_SECOND * microseconds) / 1_000_000n;
+  const beatTicks = (quarterTicks * 4n) / BigInt(denominator);
+  const barTicks = beatTicks * BigInt(numerator);
+  const remaining = eventDuration - start;
+  return clamp(barTicks * 4n, 1n, remaining).toString();
+}
+
+function defaultGridPolicy(): NonNullable<ProjectTrack['gridPolicy']> {
+  return {
+    division: 'beat',
+    editSnap: false,
+    runtimeQuantize: false,
+    musicalLockDefault: false,
+  };
 }
 
 function defaultTrackName(type: ContentTrackType): string {

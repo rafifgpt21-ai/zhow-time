@@ -1856,6 +1856,8 @@ select {
 .timeline-workspace .media-clip {
   border: 0 !important;
   border-radius: 4px;
+  touch-action: none;
+  user-select: none;
   box-shadow: 0 5px 12px rgb(0 0 0 / 22%);
   transition:
     box-shadow 120ms ease,
@@ -1889,4 +1891,251 @@ select {
 .timeline-workspace .media-clip:hover .clip-handle,
 .timeline-workspace .media-clip.dragging .clip-handle {
   opacity: 1;
+}
+
+/* Tempo clips project their musical grid through every lane below them. */
+.timeline-workspace .timeline-track.track-tempo > header {
+  background: #2b241c;
+}
+
+.timeline-workspace .timeline-track.track-tempo {
+  position: sticky;
+  z-index: 4;
+  top: 27px;
+  box-shadow: 0 5px 12px rgb(0 0 0 / 28%);
+}
+
+.timeline-workspace .timeline-track.track-tempo .timeline-lane {
+  background:
+    repeating-linear-gradient(90deg, #302a25 0 1px, transparent 1px 2.5%),
+    linear-gradient(#171513, #211b16);
+}
+
+.timeline-workspace .timeline-lane {
+  isolation: isolate;
+}
+
+.timeline-musical-grid {
+  position: absolute;
+  z-index: 1;
+  pointer-events: none;
+  inset: 0;
+}
+
+.timeline-grid-line {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: rgb(176 151 119 / 28%);
+}
+
+.timeline-grid-line.grid-beat {
+  background: rgb(196 174 142 / 42%);
+}
+
+.timeline-grid-line.grid-bar {
+  width: 2px;
+  background: rgb(255 176 82 / 72%);
+}
+
+.timeline-workspace .media-clip,
+.timeline-workspace .tempo-region {
+  z-index: 2;
+}
+
+.timeline-workspace .tempo-region {
+  display: block;
+  border: 0 !important;
+  border-radius: 3px;
+  touch-action: none;
+  user-select: none;
+  background: linear-gradient(135deg, #684523, #4b321d);
+  box-shadow: none;
+  cursor: grab;
+  padding: 5px 7px;
+  text-align: left;
+  transition:
+    background 120ms ease,
+    filter 120ms ease;
+}
+
+.timeline-workspace .tempo-region:hover {
+  filter: brightness(1.08);
+}
+
+.timeline-workspace .tempo-region.selected {
+  background: #8a5a2e;
+  box-shadow: inset 0 -3px var(--accent-amber);
+}
+
+.timeline-workspace .tempo-region.dragging {
+  cursor: grabbing;
+  filter: brightness(1.12);
+  opacity: 0.86;
+}
+
+.timeline-workspace .tempo-region strong,
+.timeline-workspace .tempo-region span {
+  position: relative;
+  z-index: 2;
+  display: block;
+  overflow: hidden;
+  pointer-events: none;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.timeline-workspace .tempo-region strong {
+  color: #fff0d5;
+  font-size: 9px;
+  font-weight: 900;
+}
+
+.timeline-workspace .tempo-region span {
+  margin-top: 3px;
+  color: #e8c48c;
+  font-size: 8px;
+}
+
+.timeline-workspace .tempo-handle {
+  position: absolute;
+  z-index: 3;
+  top: 0;
+  bottom: 0;
+  width: 8px;
+  background: rgb(255 220 158 / 50%);
+  cursor: ew-resize;
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+
+.timeline-workspace .tempo-region:hover .tempo-handle,
+.timeline-workspace .tempo-region.dragging .tempo-handle {
+  opacity: 1;
+}
+
+.timeline-workspace .timeline-ruler-grid-line {
+  position: absolute;
+  z-index: 3;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: rgb(186 161 129 / 48%);
+  pointer-events: none;
+}
+
+.timeline-workspace .timeline-ruler-grid-line.grid-beat {
+  background: rgb(210 183 144 / 66%);
+}
+
+.timeline-workspace .timeline-ruler-grid-line.grid-bar {
+  width: 2px;
+  background: var(--accent-amber);
+}
+
+.timeline-workspace .timeline-ruler-grid-line > span {
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  color: #ffd08b;
+  font:
+    7px 'Cascadia Mono',
+    Consolas,
+    monospace;
+  white-space: nowrap;
+}
+
+.tempo-dialog-backdrop {
+  z-index: 115;
+}
+
+.tempo-clip-dialog {
+  display: grid;
+  width: min(430px, calc(100vw - 32px));
+  gap: 12px;
+  border: 0;
+  border-radius: 6px;
+  background: #1b1c1e;
+  box-shadow: 0 20px 60px rgb(0 0 0 / 48%);
+  padding: 16px;
+}
+
+.tempo-clip-dialog > header,
+.tempo-clip-dialog > footer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.tempo-clip-dialog > header {
+  justify-content: space-between;
+}
+
+.tempo-clip-dialog > header > div {
+  display: grid;
+  gap: 3px;
+}
+
+.tempo-clip-dialog > header span,
+.tempo-clip-dialog label {
+  color: var(--text-muted);
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+}
+
+.tempo-clip-dialog > header strong {
+  color: var(--text-primary);
+  font-size: 15px;
+  letter-spacing: 0;
+}
+
+.tempo-clip-dialog > header button {
+  min-height: 28px;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 20px;
+  padding: 0 6px;
+}
+
+.tempo-dialog-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+.tempo-dialog-grid label {
+  display: grid;
+  gap: 5px;
+}
+
+.tempo-dialog-grid input,
+.tempo-dialog-grid select {
+  width: 100%;
+  min-height: 31px;
+  border: 0;
+  border-radius: 3px;
+  background: #242629;
+  color: var(--text-primary);
+  font-size: 12px;
+  padding: 6px 8px;
+}
+
+.tempo-clip-dialog p {
+  margin: -2px 0 0;
+  color: var(--text-muted);
+  font-size: 10px;
+  line-height: 1.4;
+}
+
+.tempo-clip-dialog > footer {
+  justify-content: flex-end;
+  margin-top: 3px;
+}
+
+.tempo-clip-dialog > footer button {
+  min-height: 30px;
+  font-size: 9px;
+  font-weight: 800;
 }

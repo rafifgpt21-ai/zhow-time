@@ -1,16 +1,17 @@
 import {
   createDefaultVideoSettings,
   PROJECT_TICKS_PER_SECOND,
-  type GridPolicy,
   type LoopRange,
   type Marker,
   type MediaClip,
   type PlaybackEvent,
   type ProjectAsset,
   type ProjectTrack,
+  type TempoClip,
   type ZhowProject,
   VIDEO_OUTPUT_TARGETS,
 } from './project';
+import { snapToTempoGrid } from './tempoGrid';
 import type { MediaImportInfo } from '../projects/mediaImport';
 
 const DEFAULT_MEDIA_DURATION_TICK = PROJECT_TICKS_PER_SECOND * 10n;
@@ -20,6 +21,8 @@ export interface TimelineSelection {
   trackId: string;
   clipId: string;
 }
+
+export type MediaClipDragMode = 'move' | 'trimStart' | 'trimEnd';
 
 export function availableVideoOutputTargets(event: PlaybackEvent) {
   const assigned = new Set(
@@ -281,6 +284,123 @@ export function addContentTrack(
   });
 }
 
+export function addTempoTrack(
+  project: ZhowProject,
+  eventId: string,
+  id = crypto.randomUUID(),
+  name?: string,
+): ZhowProject {
+  return updateEvent(project, eventId, (event) => {
+    if (event.tracks.some((track) => track.type === 'tempo')) {
+      throw new Error('This event already has a Tempo Track');
+    }
+    return {
+      ...event,
+      tracks: [
+        {
+          id,
+          name: name?.trim() || `${event.name} tempo`,
+          type: 'tempo',
+          locked: false,
+          tempo: { clips: [] },
+        },
+        ...event.tracks,
+      ],
+    };
+  });
+}
+
+export interface NewTempoClip {
+  startTick: bigint;
+  durationTick: bigint;
+  bpm: number;
+  timeSignatureNumerator: number;
+  timeSignatureDenominator: TempoClip['timeSignatureDenominator'];
+  firstBarNumber?: number;
+  pickupOffsetTick?: bigint;
+  continueGridFromPrevious?: boolean;
+  id?: string;
+}
+
+export type TempoClipPatch = Partial<
+  Pick<
+    TempoClip,
+    | 'startTick'
+    | 'durationTick'
+    | 'microsecondsPerQuarter'
+    | 'timeSignatureNumerator'
+    | 'timeSignatureDenominator'
+    | 'firstBarNumber'
+    | 'pickupOffsetTick'
+    | 'continueGridFromPrevious'
+  >
+>;
+
+export function addTempoClip(
+  project: ZhowProject,
+  eventId: string,
+  tempoTrackId: string,
+  input: NewTempoClip,
+): ZhowProject {
+  return updateEvent(project, eventId, (event) => {
+    const track = getTempoTrack(event, tempoTrackId);
+    ensureTempoTrackEditable(track);
+    const eventDuration = BigInt(event.durationTick);
+    const start = clampTick(input.startTick, 0n, eventDuration - 1n);
+    const duration = clampTick(input.durationTick, 1n, eventDuration - start);
+    const end = start + duration;
+    const clip: TempoClip = {
+      id: input.id ?? crypto.randomUUID(),
+      startTick: start.toString(),
+      durationTick: duration.toString(),
+      microsecondsPerQuarter: microsecondsPerQuarter(input.bpm),
+      timeSignatureNumerator: input.timeSignatureNumerator,
+      timeSignatureDenominator: input.timeSignatureDenominator,
+      firstBarNumber: input.firstBarNumber ?? 1,
+      pickupOffsetTick: (input.pickupOffsetTick ?? 0n).toString(),
+      continueGridFromPrevious: input.continueGridFromPrevious ?? false,
+    };
+    const clips = track.tempo!.clips.flatMap((existing) => sliceTempoClip(existing, start, end));
+    clips.push(clip);
+    clips.sort((left, right) => Number(BigInt(left.startTick) - BigInt(right.startTick)));
+    assertValidTempoLayout(event, clips);
+    return replaceTempoTrack(event, track.id, { ...track, tempo: { clips } });
+  });
+}
+
+export function updateTempoClip(
+  project: ZhowProject,
+  eventId: string,
+  tempoTrackId: string,
+  clipId: string,
+  patch: TempoClipPatch,
+): ZhowProject {
+  return updateEvent(project, eventId, (event) => {
+    const track = getTempoTrack(event, tempoTrackId);
+    ensureTempoTrackEditable(track);
+    const clips = track.tempo!.clips.map((clip) =>
+      clip.id === clipId ? { ...clip, ...patch } : clip,
+    );
+    clips.sort((left, right) => Number(BigInt(left.startTick) - BigInt(right.startTick)));
+    assertValidTempoLayout(event, clips);
+    return replaceTempoTrack(event, track.id, { ...track, tempo: { clips } });
+  });
+}
+
+export function removeTempoClip(
+  project: ZhowProject,
+  eventId: string,
+  tempoTrackId: string,
+  clipId: string,
+): ZhowProject {
+  return updateEvent(project, eventId, (event) => {
+    const track = getTempoTrack(event, tempoTrackId);
+    ensureTempoTrackEditable(track);
+    const clips = track.tempo!.clips.filter((clip) => clip.id !== clipId);
+    return replaceTempoTrack(event, track.id, { ...track, tempo: { clips } });
+  });
+}
+
 export function trimClip(
   project: ZhowProject,
   selection: TimelineSelection,
@@ -479,63 +599,130 @@ export function snapTimelineTick(
   event: PlaybackEvent,
   track: ProjectTrack,
   requestedTick: bigint,
+  direction: 'nearest' | 'backward' | 'forward' = 'nearest',
 ): bigint {
   const policy = track.gridPolicy;
   if (!policy?.editSnap) return clampTick(requestedTick, 0n, BigInt(event.durationTick));
-  const tempoTrack = event.tracks.find((candidate) => candidate.type === 'tempo');
-  const tempoClip = tempoTrack?.tempo?.clips.find((clip) => {
-    const start = BigInt(clip.startTick);
-    return requestedTick >= start && requestedTick < start + BigInt(clip.durationTick);
-  });
-  if (!tempoClip) {
-    // A tempo gap is deliberately time-based and has no musical quantization.
-    return clampTick(requestedTick, 0n, BigInt(event.durationTick));
-  }
-  const start = BigInt(tempoClip.startTick);
-  const end = start + BigInt(tempoClip.durationTick);
-  const quarter =
-    (PROJECT_TICKS_PER_SECOND * BigInt(tempoClip.microsecondsPerQuarter)) / 1_000_000n;
-  const interval = divisionTicks(
-    policy,
-    quarter,
-    tempoClip.timeSignatureNumerator,
-    tempoClip.timeSignatureDenominator,
-  );
-  if (interval <= 0n) return requestedTick;
-  const anchor = start - BigInt(tempoClip.pickupOffsetTick);
-  const relative = requestedTick - anchor;
-  const lower = floorDiv(relative, interval) * interval + anchor;
-  const upper = lower + interval;
-  const snapped = requestedTick - lower <= upper - requestedTick ? lower : upper;
-  return clampTick(snapped, start, end);
+  return snapToTempoGrid(event, requestedTick, policy.division, direction);
 }
 
-function divisionTicks(
-  policy: GridPolicy,
-  quarter: bigint,
-  numerator: number,
-  denominator: number,
-): bigint {
-  const beat = (quarter * 4n) / BigInt(denominator);
-  switch (policy.division) {
-    case 'bar':
-      return beat * BigInt(numerator);
-    case 'beat':
-      return beat;
-    case 'half':
-      return quarter * 2n;
-    case 'quarter':
-      return quarter;
-    case 'eighth':
-      return quarter / 2n;
-    case 'sixteenth':
-      return quarter / 4n;
-    case 'thirtySecond':
-      return quarter / 8n;
-    case 'eighthTriplet':
-      return quarter / 3n;
-    case 'sixteenthTriplet':
-      return quarter / 6n;
+export function mediaClipDragPatch(
+  event: PlaybackEvent,
+  track: ProjectTrack,
+  clip: MediaClip,
+  mode: MediaClipDragMode,
+  deltaTick: bigint,
+): Partial<MediaClip> {
+  const eventDuration = BigInt(event.durationTick);
+  const start = BigInt(clip.startTick);
+  const clipDuration = BigInt(clip.durationTick);
+  const end = start + clipDuration;
+
+  if (mode === 'move') {
+    const requested = clampTick(start + deltaTick, 0n, eventDuration - clipDuration);
+    return { startTick: snapTimelineTick(event, track, requested).toString() };
+  }
+
+  if (mode === 'trimEnd') {
+    const requestedEnd = clampTick(end + deltaTick, start + 1n, eventDuration);
+    const snappedEnd = snapTimelineTick(
+      event,
+      track,
+      requestedEnd,
+      deltaTick < 0n ? 'backward' : 'forward',
+    );
+    const appliedEnd = clampTick(snappedEnd, start + 1n, eventDuration);
+    return { durationTick: (appliedEnd - start).toString() };
+  }
+
+  const requestedStart = clampTick(start + deltaTick, 0n, end - 1n);
+  const snappedStart = snapTimelineTick(
+    event,
+    track,
+    requestedStart,
+    deltaTick < 0n ? 'backward' : 'forward',
+  );
+  const appliedStart = clampTick(snappedStart, 0n, end - 1n);
+  const movedBy = appliedStart - start;
+  return {
+    startTick: appliedStart.toString(),
+    durationTick: (clipDuration - movedBy).toString(),
+    sourceInTick: (BigInt(clip.sourceInTick) + movedBy).toString(),
+  };
+}
+
+function getTempoTrack(event: PlaybackEvent, trackId: string): ProjectTrack {
+  const track = event.tracks.find((candidate) => candidate.id === trackId);
+  if (!track || track.type !== 'tempo' || !track.tempo) {
+    throw new Error('Tempo Track does not exist');
+  }
+  return track;
+}
+
+function ensureTempoTrackEditable(track: ProjectTrack): void {
+  if (track.locked) throw new Error(`Tempo Track "${track.name}" is locked`);
+}
+
+function replaceTempoTrack(
+  event: PlaybackEvent,
+  trackId: string,
+  track: ProjectTrack,
+): PlaybackEvent {
+  return {
+    ...event,
+    tracks: event.tracks.map((candidate) => (candidate.id === trackId ? track : candidate)),
+  };
+}
+
+function sliceTempoClip(clip: TempoClip, start: bigint, end: bigint): TempoClip[] {
+  const clipStart = BigInt(clip.startTick);
+  const clipEnd = clipStart + BigInt(clip.durationTick);
+  if (clipEnd <= start || clipStart >= end) return [clip];
+  const pieces: TempoClip[] = [];
+  if (clipStart < start) {
+    pieces.push({ ...clip, durationTick: (start - clipStart).toString() });
+  }
+  if (clipEnd > end) {
+    pieces.push({
+      ...clip,
+      startTick: end.toString(),
+      durationTick: (clipEnd - end).toString(),
+      continueGridFromPrevious: false,
+    });
+  }
+  return pieces;
+}
+
+function microsecondsPerQuarter(bpm: number): number {
+  if (!Number.isFinite(bpm) || bpm < 1 || bpm > 6000) {
+    throw new Error('Tempo BPM must be between 1 and 6000');
+  }
+  return Math.round(60_000_000 / bpm);
+}
+
+function assertValidTempoLayout(event: PlaybackEvent, clips: TempoClip[]): void {
+  let previousEnd = 0n;
+  for (const clip of clips) {
+    const start = BigInt(clip.startTick);
+    const duration = BigInt(clip.durationTick);
+    const end = start + duration;
+    const pickupOffset = BigInt(clip.pickupOffsetTick);
+    if (
+      start < previousEnd ||
+      duration <= 0n ||
+      end > BigInt(event.durationTick) ||
+      clip.microsecondsPerQuarter < 10_000 ||
+      clip.microsecondsPerQuarter > 60_000_000 ||
+      clip.timeSignatureNumerator < 1 ||
+      clip.timeSignatureNumerator > 32 ||
+      ![1, 2, 4, 8, 16, 32].includes(clip.timeSignatureDenominator) ||
+      pickupOffset < -duration ||
+      pickupOffset > duration ||
+      (clip.continueGridFromPrevious && previousEnd !== start)
+    ) {
+      throw new Error('Tempo Clip must be bounded, ordered, and non-overlapping');
+    }
+    previousEnd = end;
   }
 }
 
@@ -585,11 +772,6 @@ function findEvent(project: ZhowProject, eventId: string): PlaybackEvent | null 
 
 function clampTick(value: bigint, minimum: bigint, maximum: bigint): bigint {
   return value < minimum ? minimum : value > maximum ? maximum : value;
-}
-
-function floorDiv(value: bigint, divisor: bigint): bigint {
-  const quotient = value / divisor;
-  return value < 0n && value % divisor !== 0n ? quotient - 1n : quotient;
 }
 
 function stripExtension(name: string): string {

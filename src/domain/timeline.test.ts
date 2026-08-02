@@ -4,16 +4,21 @@ import {
   createDefaultVideoSettings,
   createProject,
   type PlaybackEvent,
+  type MediaClip,
   type ProjectTrack,
   validateProject,
 } from './project';
 import {
   addMarker,
   addContentTrack,
+  addTempoClip,
+  addTempoTrack,
   clearLoopRange,
   duplicateMediaClip,
   importAndPlaceMedia,
+  mediaClipDragPatch,
   removeMediaClips,
+  removeTempoClip,
   snapTimelineTick,
   setFadeIn,
   setFadeOut,
@@ -22,7 +27,9 @@ import {
   trimClip,
   updateMediaClip,
   updateProjectTrack,
+  updateTempoClip,
 } from './timeline';
+import { buildTempoGridLines, snapToTempoGrid } from './tempoGrid';
 
 const ids = {
   project: '10000000-0000-4000-8000-000000000001',
@@ -130,6 +137,108 @@ describe('event timeline editing', () => {
     if (!event || !audio) throw new Error('test event is incomplete');
     expect(snapTimelineTick(event, audio, 40_000_000n)).toBe(35_280_000n);
     expect(snapTimelineTick(event, audio, 300_000_000n)).toBe(300_000_000n);
+  });
+
+  it('keeps moves duration-stable and makes trims monotonic around grid snaps', () => {
+    const project = projectWithEvent();
+    const event = project.eventGroups[0]?.events[0];
+    const track = event?.tracks.find((candidate) => candidate.id === ids.audioTrack);
+    if (!event || !track) throw new Error('test event is incomplete');
+    const clip: MediaClip = {
+      id: '10000000-0000-4000-8000-000000000040',
+      assetId: '10000000-0000-4000-8000-000000000041',
+      startTick: '70560000',
+      durationTick: '141120000',
+      sourceInTick: '0',
+      playbackRate: 1,
+      fadeInTick: '0',
+      fadeOutTick: '0',
+    };
+
+    expect(mediaClipDragPatch(event, track, clip, 'move', 20_000_000n)).toEqual({
+      startTick: '105840000',
+    });
+    expect(mediaClipDragPatch(event, track, clip, 'trimEnd', -20_000_000n).durationTick).toBe(
+      '105840000',
+    );
+    expect(mediaClipDragPatch(event, track, clip, 'trimEnd', 20_000_000n).durationTick).toBe(
+      '176400000',
+    );
+    expect(mediaClipDragPatch(event, track, clip, 'trimStart', -20_000_000n).durationTick).toBe(
+      '176400000',
+    );
+    expect(mediaClipDragPatch(event, track, clip, 'trimStart', 20_000_000n).durationTick).toBe(
+      '105840000',
+    );
+  });
+
+  it('creates a tempo track, slices tempo regions, and projects changing grid islands', () => {
+    const withoutTempo = {
+      ...projectWithEvent(),
+      eventGroups: projectWithEvent().eventGroups.map((group) => ({
+        ...group,
+        events: group.events.map((event) => ({
+          ...event,
+          tracks: event.tracks.filter((track) => track.type !== 'tempo'),
+        })),
+      })),
+    };
+    const tempoTrackId = '10000000-0000-4000-8000-000000000013';
+    const addedTrack = addTempoTrack(withoutTempo, ids.event, tempoTrackId);
+    const addedEvent = addedTrack.eventGroups[0]?.events[0];
+    expect(addedEvent?.tracks[0]).toMatchObject({ id: tempoTrackId, type: 'tempo' });
+
+    const inserted = addTempoClip(addedTrack, ids.event, tempoTrackId, {
+      id: '10000000-0000-4000-8000-000000000014',
+      startTick: 141_120_000n,
+      durationTick: 141_120_000n,
+      bpm: 150,
+      timeSignatureNumerator: 3,
+      timeSignatureDenominator: 4,
+    });
+    const event = inserted.eventGroups[0]?.events[0];
+    const clips = event?.tracks[0]?.tempo?.clips ?? [];
+    expect(clips).toHaveLength(1);
+    expect(clips[0]).toMatchObject({
+      startTick: '141120000',
+      durationTick: '141120000',
+      timeSignatureNumerator: 3,
+    });
+
+    const withExisting = addTempoClip(projectWithEvent(), ids.event, ids.tempoTrack, {
+      id: '10000000-0000-4000-8000-000000000015',
+      startTick: 141_120_000n,
+      durationTick: 141_120_000n,
+      bpm: 150,
+      timeSignatureNumerator: 3,
+      timeSignatureDenominator: 4,
+    });
+    const existingEvent = withExisting.eventGroups[0]?.events[0];
+    if (!existingEvent) throw new Error('tempo test event is incomplete');
+    const existingClips = existingEvent?.tracks[0]?.tempo?.clips ?? [];
+    expect(existingClips).toHaveLength(2);
+    expect(existingClips[0]?.durationTick).toBe('141120000');
+    expect(
+      buildTempoGridLines(existingEvent, 'beat').some(
+        (line) => line.tick === 141_120_000n && line.kind === 'bar',
+      ),
+    ).toBe(true);
+    expect(
+      buildTempoGridLines(existingEvent, 'beat').some(
+        (line) => line.tick === 169_344_000n && line.kind === 'beat',
+      ),
+    ).toBe(true);
+    expect(snapToTempoGrid(existingEvent, 155_000_000n, 'beat')).toBe(141_120_000n);
+
+    const renamed = updateTempoClip(withExisting, ids.event, ids.tempoTrack, ids.tempoClip, {
+      firstBarNumber: 8,
+    });
+    expect(renamed.eventGroups[0]?.events[0]?.tracks[0]?.tempo?.clips[0]?.firstBarNumber).toBe(8);
+    expect(
+      removeTempoClip(renamed, ids.event, ids.tempoTrack, ids.tempoClip).eventGroups[0]?.events[0]
+        ?.tracks[0]?.tempo?.clips,
+    ).toHaveLength(1);
+    expect(validateProject(inserted)).toEqual([]);
   });
 
   it('rejects an edit that overlaps another media clip', () => {
