@@ -487,6 +487,8 @@ function simulatedAudioInventory(requestId: string): AudioDeviceInventory {
         defaultSampleRate: 48_000,
         defaultChannels: 16,
         defaultSampleFormat: 'f32',
+        isAvailable: true,
+        availabilityError: '',
         streamOptions: [
           {
             channels: 16,

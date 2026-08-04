@@ -6,7 +6,7 @@ rust-version.workspace = true
 
 [features]
 default = []
-asio = ["cpal/asio"]
+asio = ["cpal/asio", "dep:winreg"]
 
 [dependencies]
 cpal.workspace = true
@@ -20,3 +20,4 @@ zhow-timebase = { path = "../zhow-timebase" }
 # CPAL 0.18 accepts windows-core 0.61–0.62, but its Windows bindings currently
 # use windows 0.61. Keep the COM traits on the matching core release.
 windows-core = "=0.61.2"
+winreg = { version = "0.55", optional = true }

@@ -8,7 +8,8 @@
     "node": ">=22.12.0"
   },
   "scripts": {
-    "dev": "vite",
+    "dev": "node scripts/asio-dev.mjs",
+    "dev:browser": "vite",
     "build": "tsc -b && vite build",
     "test": "vitest run",
     "test:watch": "vitest",
@@ -17,10 +18,12 @@
     "format:check": "prettier --check .",
     "check": "pnpm lint && pnpm test && pnpm build && pnpm format:check",
     "tauri": "tauri",
-    "tauri:dev": "cargo build -p zhow-engine && tauri dev",
-    "tauri:dev:asio": "cargo build -p zhow-engine --features asio && tauri dev",
-    "tauri:build": "cargo build --release -p zhow-engine && tauri build",
+    "tauri:dev": "node scripts/asio-dev.mjs",
+    "tauri:dev:asio": "node scripts/asio-dev.mjs",
+    "tauri:dev:wasapi": "cargo build -p zhow-engine && tauri dev",
+    "tauri:build": "node scripts/asio-build.mjs",
     "tauri:build:asio": "node scripts/asio-build.mjs",
+    "tauri:build:wasapi": "cargo build --release -p zhow-engine && tauri build",
     "rust:check": "node scripts/rust-check.mjs",
     "rust:check:asio": "node scripts/asio-check.mjs",
     "video:setup": "node scripts/video-setup.mjs"

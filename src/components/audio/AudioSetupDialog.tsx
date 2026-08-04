@@ -32,7 +32,7 @@ export function AudioSetupDialog({ projectSampleRate, onClose, onMessage }: Audi
   const transportState = useEngineStore((state) => state.snapshot?.transportState ?? 'stopped');
   const outputsArmed = useEngineStore((state) => state.snapshot?.outputsArmed ?? false);
   const [draft, setDraft] = useState<AudioProfile | null>(null);
-  const [backend, setBackend] = useState<AudioBackend>('wasapi');
+  const [backend, setBackend] = useState<AudioBackend>('asio');
   const [pendingRequest, setPendingRequest] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
 
@@ -47,8 +47,15 @@ export function AudioSetupDialog({ projectSampleRate, onClose, onMessage }: Audi
   }, []);
 
   useEffect(() => {
-    if (!inventory || inventory.devices.length === 0 || draft) return;
-    const profile = defaultProfile(inventory.devices, projectSampleRate);
+    if (!inventory || inventory.devices.length === 0) return;
+    const savedProfileIsAvailable = draft
+      ? inventory.devices.some(
+          (device) =>
+            device.id === draft.deviceId && device.backend === draft.backend && device.isAvailable,
+        )
+      : false;
+    if (savedProfileIsAvailable) return;
+    const profile = defaultProfile(inventory.devices, projectSampleRate, inventory.asioCompiled);
     if (!profile) return;
     const timer = window.setTimeout(() => {
       setBackend(profile.backend);
@@ -75,8 +82,13 @@ export function AudioSetupDialog({ projectSampleRate, onClose, onMessage }: Audi
   }, [onMessage, testResult]);
 
   const devices = inventory?.devices.filter((device) => device.backend === backend) ?? [];
+  const availableDevices = devices.filter((device) => device.isAvailable);
+  const asioDevices = inventory?.devices.filter((device) => device.backend === 'asio') ?? [];
+  const asioAvailableDevices = asioDevices.filter((device) => device.isAvailable);
   const selectedDevice =
-    devices.find((device) => device.id === draft?.deviceId) ?? devices[0] ?? null;
+    devices.find((device) => device.id === draft?.deviceId && device.isAvailable) ??
+    availableDevices[0] ??
+    null;
   const streamOptions = uniqueStreamOptions(selectedDevice?.streamOptions ?? []);
   const selectedOption =
     streamOptions.find(
@@ -91,12 +103,14 @@ export function AudioSetupDialog({ projectSampleRate, onClose, onMessage }: Audi
     : [];
   const bufferSizes = selectedOption ? supportedBufferSizes(selectedOption) : [];
   const canChange = transportState === 'stopped' && !outputsArmed;
+  const browserSimulation = audio?.backend === 'Browser simulation';
   const latency =
     draft?.bufferFrames && draft.sampleRate
       ? `${((draft.bufferFrames / draft.sampleRate) * 1000).toFixed(2)} ms`
       : 'Device managed';
 
   const chooseDevice = (device: AudioDeviceDescriptor) => {
+    if (!device.isAvailable) return;
     const option =
       device.streamOptions.find((candidate) => candidate.isDefault) ?? device.streamOptions[0];
     if (!option) return;
@@ -121,15 +135,17 @@ export function AudioSetupDialog({ projectSampleRate, onClose, onMessage }: Audi
   };
 
   const resetToDefault = () => {
-    const device = inventory?.devices.find(
-      (candidate) => candidate.backend === 'wasapi' && candidate.isDefault,
+    const profile = defaultProfile(
+      inventory?.devices ?? [],
+      projectSampleRate,
+      inventory?.asioCompiled ?? false,
     );
-    if (!device) {
-      onMessage('No default WASAPI output is available');
+    if (!profile) {
+      onMessage('No ASIO or WASAPI output is available');
       return;
     }
-    setBackend('wasapi');
-    chooseDevice(device);
+    setBackend(profile.backend);
+    setDraft(profile);
   };
 
   const refreshDevices = async () => {
@@ -166,28 +182,38 @@ export function AudioSetupDialog({ projectSampleRate, onClose, onMessage }: Audi
         </header>
 
         <div className="audio-setup-body">
+          {browserSimulation && (
+            <output className="audio-fault">
+              Browser simulation is active. Real ASIO drivers are available only in the native
+              desktop build; run <code>pnpm tauri:dev:asio</code> to enumerate Windows drivers.
+            </output>
+          )}
           <section className="audio-device-config">
-            <div className="compact-pane-title">DRIVER AND DEVICE</div>
+            <div className="compact-pane-title">
+              {backend === 'asio' ? 'ASIO DRIVER PROFILE' : 'DRIVER AND DEVICE'}
+            </div>
             <label>
-              AUDIO SYSTEM
+              PRIMARY AUDIO SYSTEM
               <select
                 value={backend}
                 onChange={(event) => {
                   const next = event.target.value as AudioBackend;
                   setBackend(next);
-                  const device = inventory?.devices.find((candidate) => candidate.backend === next);
+                  const device = inventory?.devices.find(
+                    (candidate) => candidate.backend === next && candidate.isAvailable,
+                  );
                   if (device) chooseDevice(device);
                 }}
                 disabled={!canChange}
               >
-                <option value="wasapi">WASAPI</option>
                 <option value="asio" disabled={!inventory?.asioCompiled}>
-                  ASIO {!inventory?.asioCompiled ? '(not compiled)' : ''}
+                  ASIO · LOW LATENCY
                 </option>
+                <option value="wasapi">WASAPI · COMPATIBILITY</option>
               </select>
             </label>
             <label>
-              OUTPUT DEVICE
+              {backend === 'asio' ? 'ASIO DRIVER' : 'OUTPUT DEVICE'}
               <select
                 value={selectedDevice?.id ?? ''}
                 onChange={(event) => {
@@ -197,9 +223,10 @@ export function AudioSetupDialog({ projectSampleRate, onClose, onMessage }: Audi
                 disabled={!canChange || devices.length === 0}
               >
                 {devices.map((device) => (
-                  <option value={device.id} key={device.id}>
+                  <option value={device.id} key={device.id} disabled={!device.isAvailable}>
                     {device.name}
                     {device.isDefault ? ' (System Default)' : ''}
+                    {!device.isAvailable ? ' · UNAVAILABLE' : ''}
                   </option>
                 ))}
               </select>
@@ -298,10 +325,33 @@ export function AudioSetupDialog({ projectSampleRate, onClose, onMessage }: Audi
             </dl>
 
             {inventory?.error && <output className="audio-fault">{inventory.error}</output>}
+            {inventory?.asioCompiled && asioDevices.length > 0 && backend === 'asio' && (
+              <p className="audio-setup-note">
+                ASIO is the preferred low-latency path for multichannel interfaces. The selected
+                driver owns its sample rate and buffer; stop transport and disarm outputs before
+                switching drivers.
+              </p>
+            )}
+            {inventory?.asioCompiled &&
+              asioDevices.length > asioAvailableDevices.length &&
+              backend === 'asio' && (
+                <p className="audio-setup-note">
+                  {asioDevices.length - asioAvailableDevices.length} registered ASIO driver(s) could
+                  not be opened for output and are shown as unavailable. Close other audio hosts or
+                  reconnect the interface, then refresh devices.
+                </p>
+              )}
+            {inventory?.asioCompiled && asioDevices.length === 0 && (
+              <p className="audio-setup-note">
+                No ASIO driver is currently available. Install the interface vendor driver, then
+                refresh devices or use WASAPI compatibility mode.
+              </p>
+            )}
             {!inventory?.asioCompiled && (
               <p className="audio-setup-note">
-                ASIO is available only in the optional local ASIO build. Normal releases use WASAPI
-                shared mode.
+                ASIO is unavailable in this native build. Run <code>pnpm tauri:dev:asio</code> after
+                installing LLVM/Clang to enable the ASIO engine; WASAPI compatibility mode is active
+                here.
               </p>
             )}
           </section>
@@ -374,7 +424,10 @@ export function AudioSetupDialog({ projectSampleRate, onClose, onMessage }: Audi
             {refreshing ? 'REFRESHING…' : 'REFRESH DEVICES'}
           </button>
           <button type="button" onClick={resetToDefault} disabled={!canChange}>
-            USE DEFAULT WASAPI
+            {inventory?.asioCompiled &&
+            inventory.devices.some((device) => device.backend === 'asio' && device.isAvailable)
+              ? 'USE DEFAULT ASIO'
+              : 'USE DEFAULT WASAPI'}
           </button>
           <span className="toolbar-spacer" />
           <button type="button" onClick={onClose}>
@@ -397,11 +450,17 @@ export function AudioSetupDialog({ projectSampleRate, onClose, onMessage }: Audi
 function defaultProfile(
   devices: AudioDeviceDescriptor[],
   projectSampleRate: number,
+  asioCompiled: boolean,
 ): AudioProfile | null {
   const device =
-    devices.find((candidate) => candidate.backend === 'wasapi' && candidate.isDefault) ??
-    devices.find((candidate) => candidate.backend === 'wasapi') ??
-    devices[0];
+    (asioCompiled
+      ? devices.find((candidate) => candidate.backend === 'asio' && candidate.isAvailable)
+      : undefined) ??
+    devices.find(
+      (candidate) => candidate.backend === 'wasapi' && candidate.isDefault && candidate.isAvailable,
+    ) ??
+    devices.find((candidate) => candidate.backend === 'wasapi' && candidate.isAvailable) ??
+    devices.find((candidate) => candidate.isAvailable);
   if (!device) return null;
   const option =
     device.streamOptions.find((candidate) => candidate.isDefault) ?? device.streamOptions[0];

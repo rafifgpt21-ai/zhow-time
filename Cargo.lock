@@ -5963,6 +5963,7 @@ dependencies = [
  "symphonia",
  "thiserror 2.0.19",
  "windows-core 0.61.2",
+ "winreg",
  "zhow-timebase",
 ]
 

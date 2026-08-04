@@ -58,6 +58,8 @@ export interface AudioDeviceDescriptor {
   defaultChannels: number;
   defaultSampleFormat: string;
   streamOptions: AudioStreamOption[];
+  isAvailable: boolean;
+  availabilityError: string;
 }
 
 export interface AudioDeviceInventory {

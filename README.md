@@ -70,11 +70,14 @@ rustup component add rustfmt clippy
 
 ## Development
 
-Run the browser simulation:
+Run the browser-only simulation (no real audio hardware):
 
 ```powershell
-pnpm dev
+pnpm dev:browser
 ```
+
+The normal `pnpm dev` command now starts the native ASIO desktop application, so it can access the
+installed Windows driver list and physical output.
 
 Run the desktop application and native engine:
 
@@ -82,25 +85,36 @@ Run the desktop application and native engine:
 pnpm tauri:dev
 ```
 
-The desktop command first builds `zhow-engine`, then starts Tauri. The shell launches the sibling
-engine executable with a per-session authentication token.
+The desktop command builds `zhow-engine` with ASIO enabled, then starts Tauri. The shell launches
+the sibling engine executable with a per-session authentication token. Use `pnpm tauri:dev:wasapi`
+only when you explicitly need the compatibility-only WASAPI build.
 
-For a local ASIO build on Windows, install the external ASIO SDK and LLVM/Clang, set
-`LIBCLANG_PATH` to the LLVM `bin` directory, and run:
+For a local ASIO build on Windows, place the external ASIO SDK at `.asio/ASIOSDK/` (or set
+`CPAL_ASIO_DIR` to another SDK directory), install LLVM/Clang, and run:
 
 ```powershell
 pnpm rust:check:asio
-pnpm tauri:dev:asio
+pnpm tauri:dev
 ```
 
-`tauri:dev:asio` rebuilds the native engine with the `asio` feature before starting Tauri. The
-Audio Setup panel will then enumerate ASIO drivers alongside WASAPI. ASIO drivers are exclusive;
-stop transport and disarm outputs before switching profiles.
+The ASIO scripts automatically export the local SDK path and discover common LLVM installations;
+`LIBCLANG_PATH` can still be set explicitly when LLVM is installed elsewhere. The Audio Setup panel
+enumerates all registered ASIO drivers alongside WASAPI. Drivers that cannot currently be opened are
+shown as unavailable instead of being silently omitted. ASIO drivers are exclusive; stop transport
+and disarm outputs before switching profiles.
+
+If LLVM is not installed system-wide, a local `libclang.dll` runtime is also supported:
+
+```powershell
+python -m pip install --target .asio/libclang-runtime libclang==18.1.1
+```
+
+The scripts discover the runtime at `.asio/libclang-runtime/clang/native` automatically.
 
 To create a local release build with ASIO enabled:
 
 ```powershell
-pnpm tauri:build:asio
+pnpm tauri:build
 ```
 
 This builds both executables in release mode before running the Tauri build. Installer bundling is
@@ -137,7 +151,8 @@ src-tauri/                 Tauri shell and engine bridge
   operator arming.
 - The deterministic Phase 3 two-hour soak passes, but the two-hour wall-clock hardware/interface
   matrix is still required for production qualification.
-- ASIO is opt-in and requires its external SDK plus LLVM/Clang; WASAPI is the default backend.
+- ASIO is the primary native desktop backend and requires its external SDK plus LLVM/Clang.
+  `pnpm tauri:dev:wasapi` remains available as a compatibility fallback.
 - Installer bundling is intentionally disabled until the engine sidecar packaging/signing path is
   finalized.
 - Phase 0 orphan handling stops the simulated engine after ten seconds without a shell heartbeat.

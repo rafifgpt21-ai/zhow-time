@@ -1,3 +1,5 @@
+#[cfg(all(target_os = "windows", feature = "asio"))]
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::time::Instant;
@@ -52,6 +54,8 @@ pub struct AudioDeviceDescriptor {
     pub default_channels: u16,
     pub default_sample_format: String,
     pub stream_options: Vec<AudioStreamOption>,
+    pub is_available: bool,
+    pub availability_error: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -298,6 +302,7 @@ pub fn enumerate_output_devices() -> Result<Vec<AudioDeviceInfo>, AudioError> {
     Ok(enumerate_output_devices_detailed()?
         .devices
         .into_iter()
+        .filter(|device| device.is_available)
         .map(|device| AudioDeviceInfo {
             id: device.id,
             name: device.name,
@@ -321,26 +326,34 @@ pub fn enumerate_output_devices_detailed() -> Result<AudioDeviceInventory, Audio
             continue;
         }
         let host = host_from_id(host_id).map_err(|error| AudioError::Device(error.to_string()))?;
-        let default_id = host
-            .default_output_device()
+        // ASIO has no system-wide default device; CPAL exposes the first driver as a
+        // convenience default. Do not label it as a system default in the UI.
+        let default_id = (backend != "asio")
+            .then(|| host.default_output_device())
+            .flatten()
             .and_then(|device| device.id().ok())
             .map(|id| id.id().to_owned());
-        let devices = host
-            .output_devices()
-            .map_err(|error| AudioError::Device(error.to_string()))?;
+        let devices = match host.output_devices() {
+            Ok(devices) => devices,
+            Err(error) => {
+                if backend == "asio" {
+                    continue;
+                }
+                return Err(AudioError::Device(error.to_string()));
+            }
+        };
         for device in devices {
-            let native_id = device
-                .id()
-                .map_err(|error| AudioError::Device(error.to_string()))?
-                .id()
-                .to_owned();
-            let default = device
-                .default_output_config()
-                .map_err(|error| AudioError::Device(error.to_string()))?;
-            let supported_configs = device
-                .supported_output_configs()
-                .map_err(|error| AudioError::Device(error.to_string()))?
-                .collect::<Vec<_>>();
+            let Ok(device_id) = device.id() else {
+                continue;
+            };
+            let native_id = device_id.id().to_owned();
+            let Ok(default) = device.default_output_config() else {
+                continue;
+            };
+            let Ok(supported_configs) = device.supported_output_configs() else {
+                continue;
+            };
+            let supported_configs = supported_configs.collect::<Vec<_>>();
             let Some(default_rate) = effective_default_sample_rate(
                 default.sample_rate(),
                 &supported_configs,
@@ -382,12 +395,38 @@ pub fn enumerate_output_devices_detailed() -> Result<AudioDeviceInventory, Audio
                 default_channels,
                 default_sample_format: default_format,
                 stream_options,
+                is_available: true,
+                availability_error: String::new(),
+            });
+        }
+    }
+    if cfg!(feature = "asio") {
+        for name in registered_asio_driver_names() {
+            if output.iter().any(|device| {
+                device.backend == "asio" && device.native_id.eq_ignore_ascii_case(&name)
+            }) {
+                continue;
+            }
+            output.push(AudioDeviceDescriptor {
+                id: format!("asio:{name}"),
+                backend: "asio".into(),
+                native_id: name.clone(),
+                name,
+                is_default: false,
+                default_sample_rate: 0,
+                default_channels: 0,
+                default_sample_format: String::new(),
+                stream_options: Vec::new(),
+                is_available: false,
+                availability_error:
+                    "ASIO driver is registered but could not be opened for audio output".into(),
             });
         }
     }
     output.sort_by(|left, right| {
         left.backend
             .cmp(&right.backend)
+            .then_with(|| right.is_available.cmp(&left.is_available))
             .then_with(|| right.is_default.cmp(&left.is_default))
             .then_with(|| left.name.cmp(&right.name))
     });
@@ -397,14 +436,55 @@ pub fn enumerate_output_devices_detailed() -> Result<AudioDeviceInventory, Audio
     })
 }
 
+#[cfg(all(target_os = "windows", feature = "asio"))]
+fn registered_asio_driver_names() -> Vec<String> {
+    use winreg::RegKey;
+    use winreg::enums::{HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_32KEY, KEY_WOW64_64KEY};
+
+    let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
+    let mut names = BTreeMap::new();
+    for view in [KEY_WOW64_64KEY, KEY_WOW64_32KEY] {
+        let Ok(asio_key) = hklm.open_subkey_with_flags("SOFTWARE\\ASIO", KEY_READ | view) else {
+            continue;
+        };
+        for key_name in asio_key.enum_keys().filter_map(Result::ok) {
+            let driver_name = asio_key
+                .open_subkey_with_flags(&key_name, KEY_READ)
+                .ok()
+                .and_then(|driver_key| driver_key.get_value::<String, _>("description").ok())
+                .filter(|description| !description.trim().is_empty())
+                .unwrap_or(key_name);
+            names
+                .entry(driver_name.to_ascii_lowercase())
+                .or_insert(driver_name);
+        }
+    }
+    names.into_values().collect()
+}
+
+#[cfg(not(all(target_os = "windows", feature = "asio")))]
+fn registered_asio_driver_names() -> Vec<String> {
+    Vec::new()
+}
+
 pub fn default_audio_profile(
     inventory: &AudioDeviceInventory,
     preferred_sample_rate: u32,
 ) -> Option<AudioProfile> {
-    let device = inventory
-        .devices
-        .iter()
-        .find(|device| device.backend == "wasapi" && device.is_default)
+    let device = cfg!(feature = "asio")
+        .then(|| {
+            inventory
+                .devices
+                .iter()
+                .find(|device| device.backend == "asio" && device.is_available)
+        })
+        .flatten()
+        .or_else(|| {
+            inventory
+                .devices
+                .iter()
+                .find(|device| device.backend == "wasapi" && device.is_default)
+        })
         .or_else(|| {
             inventory
                 .devices
@@ -668,9 +748,12 @@ mod tests {
                 maximum_buffer_frames: 2048,
                 is_default: true,
             }],
+            is_available: true,
+            availability_error: String::new(),
         }
     }
 
+    #[cfg(not(feature = "asio"))]
     #[test]
     fn default_profile_prefers_wasapi_and_project_sample_rate() {
         let inventory = AudioDeviceInventory {
@@ -700,6 +783,23 @@ mod tests {
         let profile = default_audio_profile(&inventory, 192_000).expect("profile");
 
         assert_eq!(profile.sample_rate, 48_000);
+    }
+
+    #[cfg(feature = "asio")]
+    #[test]
+    fn asio_build_prefers_an_asio_profile_when_available() {
+        let inventory = AudioDeviceInventory {
+            devices: vec![
+                descriptor("wasapi", "wasapi-1", true, 44_100, 96_000),
+                descriptor("asio", "asio-1", false, 44_100, 96_000),
+            ],
+            asio_compiled: true,
+        };
+
+        let profile = default_audio_profile(&inventory, 48_000).expect("profile");
+
+        assert_eq!(profile.backend, "asio");
+        assert_eq!(profile.device_id, "asio:asio-1");
     }
 
     #[test]

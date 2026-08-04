@@ -166,6 +166,8 @@ pub struct AudioDeviceDescriptorDto {
     default_channels: u32,
     default_sample_format: String,
     stream_options: Vec<AudioStreamOptionDto>,
+    is_available: bool,
+    availability_error: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -732,6 +734,8 @@ impl From<AudioDeviceInventory> for AudioDeviceInventoryDto {
                     default_sample_rate: device.default_sample_rate,
                     default_channels: device.default_channels,
                     default_sample_format: device.default_sample_format,
+                    is_available: device.is_available,
+                    availability_error: device.availability_error,
                     stream_options: device
                         .stream_options
                         .into_iter()

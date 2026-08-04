@@ -194,6 +194,8 @@ message AudioDeviceDescriptor {
   uint32 default_channels = 7;
   string default_sample_format = 8;
   repeated AudioStreamOption stream_options = 9;
+  bool is_available = 10;
+  string availability_error = 11;
 }
 
 message AudioDeviceInventory {

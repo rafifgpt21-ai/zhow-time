@@ -559,6 +559,8 @@ fn wire_audio_inventory(
                 default_sample_rate: device.default_sample_rate,
                 default_channels: u32::from(device.default_channels),
                 default_sample_format: device.default_sample_format,
+                is_available: device.is_available,
+                availability_error: device.availability_error,
                 stream_options: device
                     .stream_options
                     .into_iter()
