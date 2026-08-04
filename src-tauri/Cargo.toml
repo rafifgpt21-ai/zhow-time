@@ -3,6 +3,7 @@ name = "zhow-time"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
 
 [lib]
 name = "zhow_time_lib"

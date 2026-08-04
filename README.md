@@ -17,6 +17,10 @@ starting or running a show.
 
 The full product and architecture specification is in [design.md](./design.md).
 
+## License
+
+ZhowTime is available under the [MIT License](./LICENSE).
+
 ## Current capabilities
 
 - React 19 and strict TypeScript frontend running in Tauri v2.
