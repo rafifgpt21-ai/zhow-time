@@ -13,6 +13,9 @@ import {
   duplicateMediaClip,
   importAndPlaceMedia,
   mediaClipDragPatch,
+  moveMediaClipToTrack,
+  placeAssetOnNewTrack,
+  placeAssetOnTrack,
   removeMediaClip,
   removeMediaClips,
   removeMarker,
@@ -48,6 +51,7 @@ import { useEngineStore } from '../../store/engineStore';
 import { useTransportKeyboard } from '../../hooks/useTransportKeyboard';
 import { useRulerScrub } from '../../hooks/useRulerScrub';
 import { ContextMenu, type ContextMenuState } from '../common/ContextMenu';
+import { MEDIA_POOL_ASSET_TYPE, MediaPool } from '../assets/MediaPool';
 import { MediaClipContent } from './MediaClipContent';
 
 interface EventTimelineWorkspaceProps {
@@ -60,6 +64,13 @@ interface EventTimelineWorkspaceProps {
 type DragMode = 'move' | 'trimStart' | 'trimEnd';
 type ContentTrackType = 'video' | 'audio' | 'dmx' | 'command';
 type TempoDragMode = 'move' | 'trimStart' | 'trimEnd';
+
+interface ClipDragPreview {
+  deltaTick: bigint;
+  targetTrackId: string;
+  valid: boolean;
+  message: string;
+}
 
 interface TempoDialogState {
   trackId: string;
@@ -86,6 +97,7 @@ export function EventTimelineWorkspace({
 }: EventTimelineWorkspaceProps) {
   const liveEventId = useEngineStore((state) => state.snapshot?.liveEventId ?? null);
   const outputsArmed = useEngineStore((state) => state.snapshot?.outputsArmed ?? false);
+  const audioStatus = useEngineStore((state) => state.snapshot?.audio ?? null);
   const [eventId, setEventId] = useState(
     project.eventGroups.flatMap((group) => group.events)[0]?.id ?? '',
   );
@@ -97,7 +109,7 @@ export function EventTimelineWorkspace({
   });
   const [zoom, setZoom] = useState(1);
   const [trackZoom, setTrackZoom] = useState(1);
-  const [eventsPaneWidth, setEventsPaneWidth] = useState(176);
+  const [eventsPaneWidth, setEventsPaneWidth] = useState(310);
   const [inspectorPaneWidth, setInspectorPaneWidth] = useState(250);
   const [eventsPaneCollapsed, setEventsPaneCollapsed] = useState(false);
   const [inspectorPaneCollapsed, setInspectorPaneCollapsed] = useState(false);
@@ -116,6 +128,10 @@ export function EventTimelineWorkspace({
   const [addTrackDialogOpen, setAddTrackDialogOpen] = useState(false);
   const [addTrackName, setAddTrackName] = useState('Audio Track');
   const [addTrackType, setAddTrackType] = useState<ContentTrackType>('audio');
+  const [leftDockTab, setLeftDockTab] = useState<'media' | 'events'>('media');
+  const [selectedPoolAssetId, setSelectedPoolAssetId] = useState<string | null>(
+    project.assets[0]?.id ?? null,
+  );
   const timelineScrollRef = useRef<HTMLDivElement>(null);
   const resizeRef = useRef<ResizeTarget | null>(null);
   const event =
@@ -346,6 +362,39 @@ export function EventTimelineWorkspace({
     }
   };
 
+  const importToMediaPool = async (binId?: string) => {
+    setImporting(true);
+    try {
+      const paths = await pickMediaPaths();
+      const existingPaths = new Set(
+        project.assets.map((asset) => asset.absolutePathHint?.toLocaleLowerCase()).filter(Boolean),
+      );
+      const imported: ProjectAsset[] = [];
+      for (const path of paths) {
+        const info = await inspectMediaAsset(path);
+        if (existingPaths.has(info.canonicalPath.toLocaleLowerCase())) continue;
+        imported.push({
+          id: crypto.randomUUID(),
+          kind: info.kind,
+          displayName: info.displayName,
+          byteLength: info.byteLength,
+          absolutePathHint: info.canonicalPath,
+          ...(info.durationTick ? { durationTick: info.durationTick } : {}),
+          ...(binId ? { binId } : {}),
+        });
+      }
+      if (imported.length > 0) {
+        commitProject({ ...project, assets: [...project.assets, ...imported] });
+        setSelectedPoolAssetId(imported[0]?.id ?? null);
+      }
+      onMessage(`Imported ${imported.length} new Media Pool clip(s)`);
+    } catch (error) {
+      onMessage(error instanceof Error ? error.message : 'Media Pool import failed');
+    } finally {
+      setImporting(false);
+    }
+  };
+
   if (!event) {
     return (
       <section className="timeline-empty">
@@ -366,13 +415,100 @@ export function EventTimelineWorkspace({
     );
   }
 
-  const commitDrag = (track: ProjectTrack, clip: MediaClip, mode: DragMode, deltaTick: bigint) => {
+  const previewClipDrag = (
+    track: ProjectTrack,
+    clip: MediaClip,
+    mode: DragMode,
+    deltaTick: bigint,
+    requestedTrackId = track.id,
+  ): ClipDragPreview => {
+    const target =
+      mode === 'move'
+        ? (event.tracks.find((candidate) => candidate.id === requestedTrackId) ?? track)
+        : track;
     const draggedSelection = { eventId: event.id, trackId: track.id, clipId: clip.id };
     try {
-      const patch = mediaClipDragPatch(event, track, clip, mode, deltaTick);
-      commitProject(updateMediaClip(project, draggedSelection, patch));
+      const patch = mediaClipDragPatch(event, target, clip, mode, deltaTick);
+      if (target.id === track.id) updateMediaClip(project, draggedSelection, patch);
+      else
+        moveMediaClipToTrack(
+          project,
+          draggedSelection,
+          target.id,
+          BigInt(patch.startTick ?? clip.startTick),
+        );
+      const appliedDelta =
+        mode === 'move' || mode === 'trimStart'
+          ? BigInt(patch.startTick ?? clip.startTick) - BigInt(clip.startTick)
+          : BigInt(patch.durationTick ?? clip.durationTick) - BigInt(clip.durationTick);
+      return {
+        deltaTick: appliedDelta,
+        targetTrackId: target.id,
+        valid: true,
+        message: `${target.name} · ${formatTick(BigInt(patch.startTick ?? clip.startTick).toString())}`,
+      };
+    } catch (error) {
+      return {
+        deltaTick,
+        targetTrackId: target.id,
+        valid: false,
+        message: error instanceof Error ? error.message : 'Clip edit is not valid',
+      };
+    }
+  };
+
+  const commitDrag = (
+    track: ProjectTrack,
+    clip: MediaClip,
+    mode: DragMode,
+    deltaTick: bigint,
+    targetTrackId = track.id,
+  ) => {
+    const previewResult = previewClipDrag(track, clip, mode, deltaTick, targetTrackId);
+    if (!previewResult.valid) {
+      onMessage(previewResult.message);
+      return;
+    }
+    const draggedSelection = { eventId: event.id, trackId: track.id, clipId: clip.id };
+    try {
+      const target =
+        event.tracks.find((candidate) => candidate.id === previewResult.targetTrackId) ?? track;
+      const patch = mediaClipDragPatch(event, target, clip, mode, previewResult.deltaTick);
+      if (mode === 'move' && target.id !== track.id) {
+        const moved = moveMediaClipToTrack(
+          project,
+          draggedSelection,
+          target.id,
+          BigInt(patch.startTick ?? clip.startTick),
+        );
+        commitProject(moved.project);
+        setSelection(moved.selection);
+      } else {
+        commitProject(updateMediaClip(project, draggedSelection, patch));
+      }
     } catch (error) {
       onMessage(error instanceof Error ? error.message : 'Clip edit failed');
+    }
+  };
+
+  const placePoolAsset = (
+    assetId: string,
+    targetTrack: ProjectTrack | null,
+    clientX: number,
+    rect: DOMRect,
+  ) => {
+    const ratio = clampNumber((clientX - rect.left) / Math.max(1, rect.width), 0, 1);
+    const requested = snapToTempoGrid(event, BigInt(Math.round(Number(duration) * ratio)), 'beat');
+    try {
+      const placed = targetTrack
+        ? placeAssetOnTrack(project, event.id, targetTrack.id, assetId, requested)
+        : placeAssetOnNewTrack(project, event.id, assetId, requested);
+      commitProject(placed.project);
+      setSelection(placed.selection);
+      setSelectedClipIds(new Set([placed.selection.clipId]));
+      onMessage(`Placed Media Pool clip at ${formatTick(requested.toString())}`);
+    } catch (error) {
+      onMessage(error instanceof Error ? error.message : 'Media Pool drop failed');
     }
   };
 
@@ -853,6 +989,12 @@ export function EventTimelineWorkspace({
       selectedClipIds={selectedClipIds}
       selectedTempoClipId={selectedTempoClipId}
       track={track}
+      audioOutputChannels={Math.max(
+        2,
+        audioStatus?.channels ?? 0,
+        ...(track.audio?.outputChannels ?? [0]),
+      )}
+      audioPeak={audioStatus?.trackPeaks.find((value) => value.trackId === track.id)?.peak ?? 0}
       trackHeight={(trackHeights[track.id] ?? (track.type === 'tempo' ? 43 : 58)) * trackZoom}
       onTrackResizeStart={(pointer) => beginTrackResize(track, pointer)}
       onTrackHeaderResizeStart={beginTrackHeaderResize}
@@ -868,11 +1010,15 @@ export function EventTimelineWorkspace({
           return next;
         });
       }}
-      onDrag={(clip, mode, delta) => {
+      onDragPreview={(clip, mode, delta, targetTrackId) =>
+        previewClipDrag(track, clip, mode, delta, targetTrackId)
+      }
+      onDrag={(clip, mode, delta, targetTrackId) => {
         setSelection({ eventId: event.id, trackId: track.id, clipId: clip.id });
         setSelectedClipIds(new Set([clip.id]));
-        commitDrag(track, clip, mode, delta);
+        commitDrag(track, clip, mode, delta, targetTrackId);
       }}
+      onAssetDrop={(assetId, clientX, rect) => placePoolAsset(assetId, track, clientX, rect)}
       onClipContext={(pointer, clip) => openClipContext(pointer, track, clip)}
       onTrackContext={(pointer) => openTrackContext(pointer, track)}
       onTrackPatch={(patch) =>
@@ -900,33 +1046,63 @@ export function EventTimelineWorkspace({
       }
     >
       <aside className="timeline-events">
-        <div className="compact-pane-title">EVENTS</div>
-        {project.eventGroups.map((group) => (
-          <div key={group.id}>
-            <strong style={{ '--group-color': group.color } as React.CSSProperties}>
-              {group.name}
-            </strong>
-            {group.events.map((candidate) => (
-              <button
-                type="button"
-                className={candidate.id === event.id ? 'selected' : ''}
-                key={candidate.id}
-                onClick={() => {
-                  setEventId(candidate.id);
-                  setSelection(null);
-                  setSelectedClipIds(new Set());
-                  setSelectedTempoClipId(null);
-                  setTempoDialog(null);
-                  preview.stop();
-                  preview.seek(0n);
-                }}
-              >
-                <span>{candidate.name}</span>
-                <small>{formatTick(candidate.durationTick)}</small>
-              </button>
+        <div className="timeline-left-tabs">
+          <button
+            type="button"
+            className={leftDockTab === 'media' ? 'active' : ''}
+            onClick={() => setLeftDockTab('media')}
+          >
+            MEDIA
+          </button>
+          <button
+            type="button"
+            className={leftDockTab === 'events' ? 'active' : ''}
+            onClick={() => setLeftDockTab('events')}
+          >
+            EVENTS
+          </button>
+        </div>
+        {leftDockTab === 'media' ? (
+          <MediaPool
+            compact
+            project={project}
+            selectedAssetId={selectedPoolAssetId}
+            busy={importing}
+            onSelectAsset={setSelectedPoolAssetId}
+            onProjectChange={commitProject}
+            onImport={(binId) => void importToMediaPool(binId)}
+          />
+        ) : (
+          <div className="timeline-event-list">
+            <div className="compact-pane-title">EVENTS</div>
+            {project.eventGroups.map((group) => (
+              <div key={group.id}>
+                <strong style={{ '--group-color': group.color } as React.CSSProperties}>
+                  {group.name}
+                </strong>
+                {group.events.map((candidate) => (
+                  <button
+                    type="button"
+                    className={candidate.id === event.id ? 'selected' : ''}
+                    key={candidate.id}
+                    onClick={() => {
+                      setEventId(candidate.id);
+                      setSelection(null);
+                      setSelectedClipIds(new Set());
+                      setSelectedTempoClipId(null);
+                      setTempoDialog(null);
+                      preview.stop();
+                      preview.seek(0n);
+                    }}
+                  >
+                    <span>{candidate.name}</span>
+                    <small>{formatTick(candidate.durationTick)}</small>
+                  </button>
+                ))}
+              </div>
             ))}
           </div>
-        ))}
+        )}
       </aside>
 
       <button
@@ -999,6 +1175,35 @@ export function EventTimelineWorkspace({
                 <div className="timeline-section-empty">No audio tracks assigned</div>
               )}
               {auxiliaryTracks.map(renderTrack)}
+            </div>
+            <div
+              className="timeline-new-track-drop"
+              onDragEnter={(drag) => {
+                if (drag.dataTransfer.types.includes(MEDIA_POOL_ASSET_TYPE)) {
+                  drag.currentTarget.classList.add('active');
+                }
+              }}
+              onDragLeave={(drag) => drag.currentTarget.classList.remove('active')}
+              onDragOver={(drag) => {
+                if (!drag.dataTransfer.types.includes(MEDIA_POOL_ASSET_TYPE)) return;
+                drag.preventDefault();
+                drag.dataTransfer.dropEffect = 'copy';
+              }}
+              onDrop={(drag) => {
+                drag.preventDefault();
+                drag.currentTarget.classList.remove('active');
+                const assetId = drag.dataTransfer.getData(MEDIA_POOL_ASSET_TYPE);
+                if (assetId) {
+                  placePoolAsset(
+                    assetId,
+                    null,
+                    drag.clientX,
+                    drag.currentTarget.getBoundingClientRect(),
+                  );
+                }
+              }}
+            >
+              <span>DROP MEDIA HERE TO CREATE A MATCHING TRACK</span>
             </div>
             <div className="timeline-playhead-axis" aria-hidden="true">
               <i
@@ -1457,7 +1662,9 @@ function TimelineTrack({
   selectedTempoClipId,
   trackHeight,
   onSelect,
+  onDragPreview,
   onDrag,
+  onAssetDrop,
   onClipContext,
   onTrackContext,
   onTrackResizeStart,
@@ -1466,6 +1673,8 @@ function TimelineTrack({
   onTempoDrag,
   onTempoContext,
   onTrackPatch,
+  audioOutputChannels,
+  audioPeak,
 }: {
   track: ProjectTrack;
   assets: ProjectAsset[];
@@ -1476,7 +1685,14 @@ function TimelineTrack({
   selectedTempoClipId: string | null;
   trackHeight: number;
   onSelect: (clipId: string, additive: boolean) => void;
-  onDrag: (clip: MediaClip, mode: DragMode, deltaTick: bigint) => void;
+  onDragPreview: (
+    clip: MediaClip,
+    mode: DragMode,
+    deltaTick: bigint,
+    targetTrackId: string,
+  ) => ClipDragPreview;
+  onDrag: (clip: MediaClip, mode: DragMode, deltaTick: bigint, targetTrackId: string) => void;
+  onAssetDrop: (assetId: string, clientX: number, rect: DOMRect) => void;
   onClipContext: (pointer: React.MouseEvent, clip: MediaClip) => void;
   onTrackContext: (pointer: React.MouseEvent) => void;
   onTrackResizeStart: (pointer: React.PointerEvent) => void;
@@ -1485,10 +1701,17 @@ function TimelineTrack({
   onTempoDrag: (clip: TempoClip, mode: TempoDragMode, deltaTick: bigint) => void;
   onTempoContext: (pointer: React.MouseEvent, clip: TempoClip) => void;
   onTrackPatch: (patch: Parameters<typeof updateProjectTrack>[3]) => void;
+  audioOutputChannels: number;
+  audioPeak: number;
 }) {
+  const audioRoutes = track.audio
+    ? buildAudioOutputRoutes(audioOutputChannels, track.audio.outputChannels)
+    : [];
   return (
     <div
       className={`timeline-track track-${track.type}`}
+      data-timeline-track-id={track.id}
+      data-timeline-track-type={track.type}
       style={{ '--track-height': `${trackHeight}px` } as React.CSSProperties}
     >
       <header onContextMenu={onTrackContext}>
@@ -1541,17 +1764,29 @@ function TimelineTrack({
             <span>{track.audio.gainDb.toFixed(1)} dB</span>
             <select
               aria-label={`${track.name} output bus`}
-              value={track.audio.outputChannels[0] ?? 1}
-              disabled
-              title="Configure audio output buses in Audio Setup"
+              value={track.audio.outputChannels.join(',')}
+              disabled={track.locked}
+              title="Route this track to physical outputs on the active audio interface"
+              onChange={(change) =>
+                onTrackPatch({
+                  audio: {
+                    ...track.audio!,
+                    outputChannels: change.currentTarget.value
+                      .split(',')
+                      .map((channel) => Number(channel)),
+                  },
+                })
+              }
             >
-              {track.audio.outputChannels.map((channel) => (
-                <option key={channel} value={channel}>
-                  Bus {channel}
+              {audioRoutes.map((route) => (
+                <option key={route.value} value={route.value}>
+                  {route.label}
                 </option>
               ))}
             </select>
-            <i className="track-db-meter" aria-label="Audio level meter" />
+            <i className="track-db-meter" aria-label={`${track.name} audio level meter`}>
+              <b style={{ width: `${Math.min(100, Math.max(0, audioPeak * 100))}%` }} />
+            </i>
           </div>
         )}
         {track.type !== 'tempo' && (
@@ -1585,7 +1820,28 @@ function TimelineTrack({
         title="Drag to resize track"
         onPointerDown={onTrackResizeStart}
       />
-      <div className="timeline-lane">
+      <div
+        className="timeline-lane"
+        onDragEnter={(drag) => {
+          if (drag.dataTransfer.types.includes(MEDIA_POOL_ASSET_TYPE)) {
+            drag.currentTarget.classList.add('asset-drop-target');
+          }
+        }}
+        onDragLeave={(drag) => drag.currentTarget.classList.remove('asset-drop-target')}
+        onDragOver={(drag) => {
+          if (!drag.dataTransfer.types.includes(MEDIA_POOL_ASSET_TYPE)) return;
+          drag.preventDefault();
+          drag.dataTransfer.dropEffect = 'copy';
+        }}
+        onDrop={(drag) => {
+          drag.preventDefault();
+          drag.stopPropagation();
+          drag.currentTarget.classList.remove('asset-drop-target');
+          const assetId = drag.dataTransfer.getData(MEDIA_POOL_ASSET_TYPE);
+          if (assetId)
+            onAssetDrop(assetId, drag.clientX, drag.currentTarget.getBoundingClientRect());
+        }}
+      >
         <TempoGridOverlay durationTick={durationTick} lines={gridLines} />
         {track.type === 'tempo'
           ? track.tempo?.clips.map((clip) => (
@@ -1610,7 +1866,10 @@ function TimelineTrack({
                   key={clip.id}
                   selected={selectedClipIds.has(clip.id)}
                   onSelect={(additive) => onSelect(clip.id, additive)}
-                  onDrag={(mode, delta) => onDrag(clip, mode, delta)}
+                  onDragPreview={(mode, delta, targetTrackId) =>
+                    onDragPreview(clip, mode, delta, targetTrackId)
+                  }
+                  onDrag={(mode, delta, targetTrackId) => onDrag(clip, mode, delta, targetTrackId)}
                   onContext={(pointer) => onClipContext(pointer, clip)}
                 />
               );
@@ -1618,6 +1877,23 @@ function TimelineTrack({
       </div>
     </div>
   );
+}
+
+function buildAudioOutputRoutes(channelCount: number, current: number[]) {
+  const routes = new Map<string, { value: string; label: string }>();
+  const currentValue = current.join(',');
+  routes.set(currentValue, {
+    value: currentValue,
+    label: current.length === 1 ? `OUT ${current[0]}` : `OUT ${current.join(' / ')}`,
+  });
+  for (let channel = 1; channel <= channelCount; channel += 1) {
+    routes.set(String(channel), { value: String(channel), label: `MONO ${channel}` });
+  }
+  for (let channel = 1; channel < channelCount; channel += 2) {
+    const value = `${channel},${channel + 1}`;
+    routes.set(value, { value, label: `ST ${channel} / ${channel + 1}` });
+  }
+  return Array.from(routes.values());
 }
 
 function TempoGridOverlay({
@@ -1756,6 +2032,7 @@ function MediaClipView({
   durationTick,
   selected,
   onSelect,
+  onDragPreview,
   onDrag,
   onContext,
 }: {
@@ -1765,10 +2042,10 @@ function MediaClipView({
   durationTick: bigint;
   selected: boolean;
   onSelect: (additive: boolean) => void;
-  onDrag: (mode: DragMode, deltaTick: bigint) => void;
+  onDragPreview: (mode: DragMode, deltaTick: bigint, targetTrackId: string) => ClipDragPreview;
+  onDrag: (mode: DragMode, deltaTick: bigint, targetTrackId: string) => void;
   onContext: (pointer: React.MouseEvent) => void;
 }) {
-  const feedbackRef = useRef<HTMLOutputElement>(null);
   const begin = (event: React.PointerEvent, mode: DragMode) => {
     if (event.button !== 0) return;
     event.preventDefault();
@@ -1781,15 +2058,26 @@ function MediaClipView({
     const startX = event.clientX;
     const width = lane.getBoundingClientRect().width;
     const originalWidth = clipElement.getBoundingClientRect().width;
+    const sourceLaneTop = lane.getBoundingClientRect().top;
+    const sourceTrackId =
+      clipElement.closest<HTMLElement>('[data-timeline-track-id]')?.dataset.timelineTrackId ?? '';
+    const scroller = clipElement.closest<HTMLElement>('.timeline-scroll');
     let moved = false;
-    let latestDelta = 0n;
+    let latestPreview: ClipDragPreview = {
+      deltaTick: 0n,
+      targetTrackId: sourceTrackId,
+      valid: true,
+      message: '',
+    };
+    let ghost: HTMLElement | null = null;
+    let highlightedLane: HTMLElement | null = null;
     clipElement.setPointerCapture(pointerId);
 
     const resetVisual = () => {
-      clipElement.classList.remove('dragging', `drag-${mode}`);
-      clipElement.style.removeProperty('transform');
-      clipElement.style.removeProperty('width');
-      if (feedbackRef.current) feedbackRef.current.textContent = '';
+      clipElement.classList.remove('dragging-source');
+      highlightedLane?.classList.remove('clip-drop-target', 'invalid');
+      ghost?.remove();
+      ghost = null;
     };
     const cleanup = () => {
       window.removeEventListener('pointermove', onMove);
@@ -1803,28 +2091,70 @@ function MediaClipView({
       if (pointer.pointerId !== pointerId) return;
       const deltaPx = pointer.clientX - startX;
       if (!moved && Math.abs(deltaPx) < 3) return;
-      moved = true;
-      latestDelta = BigInt(Math.round((deltaPx / width) * Number(durationTick)));
-      clipElement.classList.add('dragging', `drag-${mode}`);
-      if (mode === 'move') {
-        clipElement.style.transform = `translate3d(${deltaPx}px, 0, 0)`;
-      } else if (mode === 'trimEnd') {
-        clipElement.style.width = `${Math.max(8, originalWidth + deltaPx)}px`;
-      } else {
-        const appliedPx = Math.min(originalWidth - 8, deltaPx);
-        clipElement.style.transform = `translate3d(${appliedPx}px, 0, 0)`;
-        clipElement.style.width = `${Math.max(8, originalWidth - appliedPx)}px`;
+      if (!moved) {
+        ghost = clipElement.cloneNode(true) as HTMLElement;
+        ghost.classList.remove('selected');
+        ghost.classList.add('clip-drag-ghost', `drag-${mode}`);
+        ghost.removeAttribute('tabindex');
+        ghost.setAttribute('aria-hidden', 'true');
+        lane.appendChild(ghost);
+        clipElement.classList.add('dragging-source');
       }
-      if (feedbackRef.current) {
-        const sign = latestDelta >= 0n ? '+' : '−';
-        const absolute = latestDelta >= 0n ? latestDelta : -latestDelta;
-        feedbackRef.current.textContent = `${modeLabel(mode)} ${sign}${formatTick(absolute.toString())}`;
+      moved = true;
+      const rawDelta = BigInt(Math.round((deltaPx / width) * Number(durationTick)));
+      const targetTrack =
+        mode === 'move'
+          ? document
+              .elementsFromPoint(pointer.clientX, pointer.clientY)
+              .map((element) => element.closest<HTMLElement>('[data-timeline-track-id]'))
+              .find(Boolean)
+          : clipElement.closest<HTMLElement>('[data-timeline-track-id]');
+      const targetTrackId = targetTrack?.dataset.timelineTrackId ?? sourceTrackId;
+      latestPreview = onDragPreview(mode, rawDelta, targetTrackId);
+      const targetLane = targetTrack?.querySelector<HTMLElement>('.timeline-lane') ?? lane;
+      if (highlightedLane !== targetLane) {
+        highlightedLane?.classList.remove('clip-drop-target', 'invalid');
+        highlightedLane = targetLane;
+      }
+      highlightedLane.classList.add('clip-drop-target');
+      highlightedLane.classList.toggle('invalid', !latestPreview.valid);
+      ghost?.classList.toggle('invalid', !latestPreview.valid);
+      const appliedPx = (Number(latestPreview.deltaTick) / Number(durationTick)) * width;
+      if (mode === 'move') {
+        const targetTop = targetLane.getBoundingClientRect().top;
+        if (ghost) {
+          ghost.style.transform = `translate3d(${appliedPx}px, ${targetTop - sourceLaneTop}px, 0)`;
+        }
+      } else if (mode === 'trimEnd') {
+        if (ghost) ghost.style.width = `${Math.max(8, originalWidth + appliedPx)}px`;
+      } else {
+        const clampedPx = Math.min(originalWidth - 8, appliedPx);
+        if (ghost) {
+          ghost.style.transform = `translate3d(${clampedPx}px, 0, 0)`;
+          ghost.style.width = `${Math.max(8, originalWidth - clampedPx)}px`;
+        }
+      }
+      const feedback = ghost?.querySelector<HTMLOutputElement>('.clip-drag-feedback');
+      if (feedback) {
+        const sign = latestPreview.deltaTick >= 0n ? '+' : '−';
+        const absolute =
+          latestPreview.deltaTick >= 0n ? latestPreview.deltaTick : -latestPreview.deltaTick;
+        feedback.textContent = latestPreview.valid
+          ? `${modeLabel(mode)} ${sign}${formatTick(absolute.toString())} · ${latestPreview.message}`
+          : `BLOCKED · ${latestPreview.message}`;
+      }
+      if (scroller) {
+        const rect = scroller.getBoundingClientRect();
+        if (pointer.clientX < rect.left + 32) scroller.scrollLeft -= 12;
+        else if (pointer.clientX > rect.right - 32) scroller.scrollLeft += 12;
       }
     };
     const onUp = (pointer: PointerEvent) => {
       if (pointer.pointerId !== pointerId) return;
       cleanup();
-      if (moved) onDrag(mode, latestDelta);
+      if (moved && latestPreview.valid) {
+        onDrag(mode, latestPreview.deltaTick, latestPreview.targetTrackId);
+      }
     };
     const onCancel = (pointer: PointerEvent) => {
       if (pointer.pointerId === pointerId) cleanup();
@@ -1856,7 +2186,7 @@ function MediaClipView({
         clip={clip}
         analysisAllowed={analysisAllowed}
       />
-      <output className="clip-drag-feedback" ref={feedbackRef} />
+      <output className="clip-drag-feedback" />
       <i
         className="clip-handle handle-start"
         onPointerDown={(event) => begin(event, 'trimStart')}

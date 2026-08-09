@@ -22,6 +22,7 @@ export function mediaInfoToAsset(info: MediaImportInfo, id = crypto.randomUUID()
     id,
     kind: info.kind,
     displayName: info.displayName,
+    ...(info.durationTick ? { durationTick: info.durationTick } : {}),
     absolutePathHint: info.canonicalPath,
     byteLength: info.byteLength,
   };

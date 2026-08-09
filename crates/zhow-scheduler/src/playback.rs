@@ -493,6 +493,7 @@ mod tests {
                 master_dimmer: 1.0,
             },
             assets: Vec::new(),
+            asset_bins: Vec::new(),
             event_groups: vec![EventGroup {
                 id: Uuid::new_v4(),
                 name: "Show".into(),

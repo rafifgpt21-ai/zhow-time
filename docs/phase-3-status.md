@@ -32,16 +32,23 @@ physical-device soak.
 
 ## Backend policy
 
-WASAPI through CPAL is the default Windows path. ASIO is available through the `asio` feature on
-`zhow-engine` (which forwards to `zhow-audio/asio`) because it requires the external ASIO SDK and
-LLVM/Clang. Use `pnpm tauri:dev:asio` for an end-to-end local build. The engine uses stable
+ASIO through CPAL is the default native Windows development and local release path. WASAPI remains
+available through the explicit `pnpm tauri:dev:wasapi` compatibility build. ASIO uses the `asio`
+feature on `zhow-engine` (which forwards to `zhow-audio/asio`) and requires the external ASIO SDK
+and LLVM/Clang. Use `pnpm tauri:dev` for an end-to-end local build. The engine uses stable
 backend-specific device IDs, falls back to an enumerated ASIO sample rate when a driver reports
-zero before opening, and reports the actual preferred buffer after stream creation. ASIO remains
-unclaimed as production-validated until the driver matrix has run.
+zero before opening, reports the actual preferred buffer after stream creation, exposes the vendor
+control panel, and rescans exclusive drivers only while stopped and disarmed. ASIO remains unclaimed
+as production-validated until the driver matrix has run.
 
 The release command `pnpm tauri:build:asio` compiles both the engine and shell in release mode with
-ASIO enabled. Installer bundling remains disabled until the sidecar packaging and licensing review
+ASIO enabled. Installer bundling remains disabled until the sidecar packaging and ASIO licensing review
 is complete.
+
+The audio UI now carries engine-owned per-track peaks into event mixer and timeline channel strips,
+supports editable mono/stereo physical-output routing, and applies the project Master level in the
+native render path. Profile application probes the stream, persists the successful machine-local
+profile, and releases the device again until output arming or a bounded channel test requires it.
 
 ## Safety and performance boundaries
 

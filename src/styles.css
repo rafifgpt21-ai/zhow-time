@@ -517,6 +517,23 @@ select {
   background: var(--panel-3);
 }
 
+.launcher-action-heading {
+  margin-top: 10px;
+  border-top: 1px solid var(--line);
+  padding-top: 5px;
+}
+
+.project-library-button span {
+  color: var(--accent) !important;
+  font-size: 8px !important;
+}
+
+.pane-toolbar > button.active {
+  border-color: #52616b;
+  background: #38434b;
+  color: #fff;
+}
+
 .recent-pane {
   display: grid;
   min-width: 0;
@@ -594,6 +611,83 @@ select {
   min-height: 0;
   overflow: auto;
   contain: strict;
+}
+
+.recent-table.view-grid {
+  grid-template-rows: minmax(0, 1fr);
+}
+
+.recent-table.view-grid .recent-table-head {
+  display: none;
+}
+
+.recent-table.view-grid .recent-table-body {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+  align-content: start;
+  gap: 10px;
+  padding: 14px;
+}
+
+.recent-table.view-grid .recent-row {
+  position: relative;
+  display: grid;
+  height: 132px;
+  grid-template:
+    'pin assets' 22px
+    'preview preview' minmax(46px, 1fr)
+    'name modified' auto
+    / minmax(0, 1fr) auto;
+  overflow: hidden;
+  border: 1px solid #343b42;
+  border-radius: 3px;
+  background:
+    linear-gradient(135deg, transparent 0 64%, rgb(66 201 187 / 12%) 64%),
+    repeating-linear-gradient(90deg, #1c2227 0 1px, transparent 1px 20px), #14191d;
+  padding: 6px;
+}
+
+.recent-table.view-grid .recent-row::before {
+  grid-area: preview;
+  align-self: center;
+  color: rgb(205 222 229 / 20%);
+  content: 'ZHOWTIME';
+  font-size: 19px;
+  font-weight: 900;
+  letter-spacing: 0.12em;
+  text-align: center;
+}
+
+.recent-table.view-grid .recent-row > span {
+  z-index: 1;
+  padding: 2px 4px;
+}
+
+.recent-table.view-grid .pin-cell {
+  grid-area: pin;
+  justify-self: start;
+}
+
+.recent-table.view-grid .project-name-cell {
+  grid-area: name;
+}
+
+.recent-table.view-grid .project-name-cell small {
+  display: none;
+}
+
+.recent-table.view-grid .recent-row > span:nth-child(3) {
+  grid-area: modified;
+  align-self: end;
+  color: var(--muted);
+  font-size: 9px;
+}
+
+.recent-table.view-grid .recent-row > span:nth-child(4) {
+  grid-area: assets;
+  justify-self: end;
+  color: var(--muted);
+  font-size: 9px;
 }
 
 .recent-row {

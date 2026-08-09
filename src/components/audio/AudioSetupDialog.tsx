@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react';
 import {
   configureAudio,
   loadAudioSettings,
+  openAudioControlPanel,
   requestAudioDevices,
   saveAudioSettings,
   sendAudioTestTone,
@@ -28,6 +29,7 @@ export function AudioSetupDialog({ projectSampleRate, onClose, onMessage }: Audi
   const inventory = useEngineStore((state) => state.audioInventory);
   const configurationResult = useEngineStore((state) => state.audioConfigurationResult);
   const testResult = useEngineStore((state) => state.audioTestToneResult);
+  const controlPanelResult = useEngineStore((state) => state.audioControlPanelResult);
   const audio = useEngineStore((state) => state.snapshot?.audio ?? null);
   const transportState = useEngineStore((state) => state.snapshot?.transportState ?? 'stopped');
   const outputsArmed = useEngineStore((state) => state.snapshot?.outputsArmed ?? false);
@@ -35,6 +37,7 @@ export function AudioSetupDialog({ projectSampleRate, onClose, onMessage }: Audi
   const [backend, setBackend] = useState<AudioBackend>('asio');
   const [pendingRequest, setPendingRequest] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
+  const [pendingControlPanel, setPendingControlPanel] = useState<string | null>(null);
 
   useEffect(() => {
     void loadAudioSettings().then((profile) => {
@@ -81,6 +84,19 @@ export function AudioSetupDialog({ projectSampleRate, onClose, onMessage }: Audi
     if (testResult) onMessage(testResult.message);
   }, [onMessage, testResult]);
 
+  useEffect(() => {
+    if (!controlPanelResult || controlPanelResult.requestId !== pendingControlPanel) return;
+    const timer = window.setTimeout(() => {
+      setPendingControlPanel(null);
+      onMessage(controlPanelResult.message);
+      if (controlPanelResult.accepted) {
+        setRefreshing(true);
+        void requestAudioDevices(true).finally(() => setRefreshing(false));
+      }
+    });
+    return () => window.clearTimeout(timer);
+  }, [controlPanelResult, onMessage, pendingControlPanel]);
+
   const devices = inventory?.devices.filter((device) => device.backend === backend) ?? [];
   const availableDevices = devices.filter((device) => device.isAvailable);
   const asioDevices = inventory?.devices.filter((device) => device.backend === 'asio') ?? [];
@@ -104,6 +120,11 @@ export function AudioSetupDialog({ projectSampleRate, onClose, onMessage }: Audi
   const bufferSizes = selectedOption ? supportedBufferSizes(selectedOption) : [];
   const canChange = transportState === 'stopped' && !outputsArmed;
   const browserSimulation = audio?.backend === 'Browser simulation';
+  const selectedAsioIsActive =
+    backend === 'asio' &&
+    Boolean(draft?.deviceId) &&
+    audio?.profileBackend === 'asio' &&
+    audio.profileDeviceId === draft?.deviceId;
   const latency =
     draft?.bufferFrames && draft.sampleRate
       ? `${((draft.bufferFrames / draft.sampleRate) * 1000).toFixed(2)} ms`
@@ -154,6 +175,15 @@ export function AudioSetupDialog({ projectSampleRate, onClose, onMessage }: Audi
       await requestAudioDevices(true);
     } finally {
       setRefreshing(false);
+    }
+  };
+
+  const openHardwareSetup = async () => {
+    if (!draft || backend !== 'asio') return;
+    try {
+      setPendingControlPanel(await openAudioControlPanel(draft.deviceId));
+    } catch (error) {
+      onMessage(error instanceof Error ? error.message : 'ASIO Hardware Setup could not be opened');
     }
   };
 
@@ -231,6 +261,30 @@ export function AudioSetupDialog({ projectSampleRate, onClose, onMessage }: Audi
                 ))}
               </select>
             </label>
+            {backend === 'asio' && (
+              <div className="asio-driver-actions">
+                <div>
+                  <strong>{selectedDevice?.name ?? 'NO ASIO DRIVER SELECTED'}</strong>
+                  <span>
+                    {selectedAsioIsActive
+                      ? 'ACTIVE DRIVER · HARDWARE SETTINGS AVAILABLE'
+                      : 'APPLY THIS DRIVER BEFORE OPENING HARDWARE SETUP'}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void openHardwareSetup()}
+                  disabled={!canChange || !selectedAsioIsActive || pendingControlPanel !== null}
+                  title={
+                    selectedAsioIsActive
+                      ? 'Open the vendor ASIO control panel'
+                      : 'Apply the selected ASIO driver first'
+                  }
+                >
+                  {pendingControlPanel ? 'OPENING…' : 'HARDWARE SETUP'}
+                </button>
+              </div>
+            )}
             <label>
               CHANNEL CONFIGURATION
               <select
@@ -303,7 +357,9 @@ export function AudioSetupDialog({ projectSampleRate, onClose, onMessage }: Audi
                   }
                   disabled={!canChange}
                 >
-                  <option value="default">Device Default</option>
+                  <option value="default">
+                    {backend === 'asio' ? 'Driver Preferred' : 'Device Default'}
+                  </option>
                   {bufferSizes.map((frames) => (
                     <option value={frames} key={frames}>
                       {frames} frames
@@ -420,7 +476,11 @@ export function AudioSetupDialog({ projectSampleRate, onClose, onMessage }: Audi
                 ? 'Stop transport before changing hardware'
                 : 'Ready to configure'}
           </span>
-          <button type="button" onClick={() => void refreshDevices()}>
+          <button
+            type="button"
+            onClick={() => void refreshDevices()}
+            disabled={!canChange || refreshing}
+          >
             {refreshing ? 'REFRESHING…' : 'REFRESH DEVICES'}
           </button>
           <button type="button" onClick={resetToDefault} disabled={!canChange}>

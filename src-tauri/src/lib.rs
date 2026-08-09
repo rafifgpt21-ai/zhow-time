@@ -26,6 +26,7 @@ pub fn run() {
             engine_bridge::request_audio_devices,
             engine_bridge::configure_audio,
             engine_bridge::send_audio_test_tone,
+            engine_bridge::open_audio_control_panel,
             audio_settings::load_audio_settings,
             audio_settings::save_audio_settings,
             project_commands::list_recent_projects,

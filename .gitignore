@@ -13,3 +13,4 @@ Thumbs.db
 .idea/
 .vscode/
 *.zhow.autosave
+.test-media/

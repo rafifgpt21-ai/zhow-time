@@ -10,6 +10,7 @@ import {
   validateProject,
 } from '../../domain/project';
 import { updateProjectTrack } from '../../domain/timeline';
+import { inspectMediaAsset } from '../../projects/mediaImport';
 import { sendPlaybackCommand } from '../../engine/engineClient';
 import { useRulerScrub } from '../../hooks/useRulerScrub';
 import {
@@ -121,6 +122,52 @@ export function PlaybackWorkspace({
     void command({ action: 'setMode', mode });
   };
 
+  const createDemoShow = async () => {
+    let demo = createPhaseTwoDemoShow(project);
+    let attachedSamples = 0;
+    if (window.__TAURI_INTERNALS__) {
+      const candidates = [
+        { path: '.test-media/audio/The Line - Piano (main).wav', kind: 'audio' as const, index: 0 },
+        { path: '.test-media/audio/The Line - Piano (soft).wav', kind: 'audio' as const, index: 1 },
+        { path: '.test-media/video/wisuduh2026.mp4', kind: 'video' as const, index: 0 },
+      ];
+      const inspected = await Promise.allSettled(
+        candidates.map(async (candidate) => ({
+          candidate,
+          info: await inspectMediaAsset(candidate.path),
+        })),
+      );
+      for (const result of inspected) {
+        if (result.status !== 'fulfilled') continue;
+        const matching = demo.assets.filter((asset) => asset.kind === result.value.candidate.kind);
+        const target = matching[result.value.candidate.index];
+        if (!target) continue;
+        const info = result.value.info;
+        demo = {
+          ...demo,
+          assets: demo.assets.map((asset) =>
+            asset.id === target.id
+              ? {
+                  ...asset,
+                  displayName: info.displayName,
+                  absolutePathHint: info.canonicalPath,
+                  byteLength: info.byteLength,
+                  ...(info.durationTick ? { durationTick: info.durationTick } : {}),
+                }
+              : asset,
+          ),
+        };
+        attachedSamples += 1;
+      }
+    }
+    onProjectChange(demo);
+    onMessage(
+      attachedSamples > 0
+        ? `Demo show created with ${attachedSamples} local test-media sample(s)`
+        : 'Demo show created; import or relink media to test decoded waveforms and filmstrips',
+    );
+  };
+
   if (project.eventGroups.every((group) => group.events.length === 0)) {
     return (
       <section className="playback-empty">
@@ -131,14 +178,7 @@ export function PlaybackWorkspace({
             Create a deterministic demo show with audio routing, staging, transport, and every
             next-action. Audio hardware opens only after ARM OUTPUTS.
           </p>
-          <button
-            type="button"
-            className="primary-button"
-            onClick={() => {
-              onProjectChange(createPhaseTwoDemoShow(project));
-              onMessage('Demo show created with routed audio and simulated outputs');
-            }}
-          >
+          <button type="button" className="primary-button" onClick={() => void createDemoShow()}>
             Create Demo Show
           </button>
         </div>
@@ -548,6 +588,7 @@ function EventMixer({
   onFollowLive: () => void;
 }) {
   const tracks = event?.tracks.filter((track) => track.type === 'audio') ?? [];
+  const trackPeaks = new Map(audio?.trackPeaks.map((value) => [value.trackId, value.peak]) ?? []);
   const patchTrack = (track: ProjectTrack, patch: Parameters<typeof updateProjectTrack>[3]) => {
     if (!event) return;
     try {
@@ -572,11 +613,16 @@ function EventMixer({
       </header>
       <div className="mixer-body">
         <div className="event-channel-scroll">
-          {tracks.map((track, index) => (
+          {tracks.map((track) => (
             <EventChannelStrip
               key={track.id}
               track={track}
-              peak={audio?.peaks[index] ?? 0}
+              peak={trackPeaks.get(track.id) ?? 0}
+              outputChannelCount={Math.max(
+                2,
+                audio?.channels ?? 0,
+                ...(track.audio?.outputChannels ?? [0]),
+              )}
               onPatch={(patch) => patchTrack(track, patch)}
             />
           ))}
@@ -593,19 +639,42 @@ function EventMixer({
 function EventChannelStrip({
   track,
   peak,
+  outputChannelCount,
   onPatch,
 }: {
   track: ProjectTrack;
   peak: number;
+  outputChannelCount: number;
   onPatch: (patch: Parameters<typeof updateProjectTrack>[3]) => void;
 }) {
   const audio = track.audio;
   if (!audio) return null;
+  const routes = buildMixerOutputRoutes(outputChannelCount, audio.outputChannels);
   return (
     <section className={`event-channel${track.muted ? ' muted' : ''}`}>
       <header className="mixer-strip-header">
         <strong title={track.name}>{track.name}</strong>
-        <span>{audio.outputChannels.map((channel) => `OUT ${channel}`).join(' / ')}</span>
+        <select
+          value={audio.outputChannels.join(',')}
+          aria-label={`${track.name} mixer output`}
+          disabled={track.locked}
+          onChange={(change) =>
+            onPatch({
+              audio: {
+                ...audio,
+                outputChannels: change.currentTarget.value
+                  .split(',')
+                  .map((channel) => Number(channel)),
+              },
+            })
+          }
+        >
+          {routes.map((route) => (
+            <option value={route.value} key={route.value}>
+              {route.label}
+            </option>
+          ))}
+        </select>
       </header>
       <div className="channel-fader-stage">
         <div className="mixer-channel-meter" aria-label={`${track.name} peak meter`}>
@@ -630,7 +699,7 @@ function EventChannelStrip({
       </div>
       <output>{audio.gainDb.toFixed(1)} dB</output>
       <label className="channel-pan">
-        <span>PAN</span>
+        <span title={formatPan(audio.pan)}>{formatPan(audio.pan)}</span>
         <input
           type="range"
           min="-1"
@@ -665,6 +734,28 @@ function EventChannelStrip({
   );
 }
 
+function buildMixerOutputRoutes(channelCount: number, current: number[]) {
+  const routes = new Map<string, { value: string; label: string }>();
+  const currentValue = current.join(',');
+  routes.set(currentValue, {
+    value: currentValue,
+    label: current.length === 1 ? `OUT ${current[0]}` : `OUT ${current.join('/')}`,
+  });
+  for (let channel = 1; channel <= channelCount; channel += 1) {
+    routes.set(String(channel), { value: String(channel), label: `M ${channel}` });
+  }
+  for (let channel = 1; channel < channelCount; channel += 2) {
+    const value = `${channel},${channel + 1}`;
+    routes.set(value, { value, label: `ST ${channel}/${channel + 1}` });
+  }
+  return Array.from(routes.values());
+}
+
+function formatPan(pan: number) {
+  if (Math.abs(pan) < 0.01) return 'C';
+  return `${pan < 0 ? 'L' : 'R'}${Math.round(Math.abs(pan) * 100)}`;
+}
+
 function MasterChannel({
   project,
   audio,
@@ -695,7 +786,7 @@ function MasterChannel({
           <input
             type="range"
             min="0"
-            max="1.5"
+            max="1"
             step="0.01"
             value={project.settings.masterVolume}
             aria-label="Global master level"

@@ -201,6 +201,21 @@
           "minLength": 1,
           "maxLength": 260
         },
+        "binId": {
+          "$ref": "#/$defs/id"
+        },
+        "durationTick": {
+          "$ref": "#/$defs/tick"
+        },
+        "keywords": {
+          "type": "array",
+          "maxItems": 100,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80
+          }
+        },
         "relativePath": {
           "type": "string",
           "maxLength": 4096

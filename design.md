@@ -1037,13 +1037,13 @@ Responsibilities:
 
 Backends:
 
-- Windows baseline: WASAPI through CPAL, using the stable device ID and default supported stream
-  format exposed by the host.
-- Windows optional low-latency build: ASIO behind the `zhow-audio/asio` Cargo feature. ASIO is not
-  part of the default developer build because it requires the external ASIO SDK and LLVM/Clang;
-  its driver matrix is validated during production hardware qualification. The normal
-  distributable build remains WASAPI-only. ASIO-enabled local builds are not distributed until an
-  applicable Steinberg license is confirmed; the open SDK route is GPLv3.
+- Windows primary native path: ASIO behind the `zhow-audio/asio` Cargo feature. The default desktop
+  development and local release scripts enable it using the external ASIO SDK and LLVM/Clang. Its
+  driver matrix is validated during production hardware qualification, and distribution remains
+  gated on an applicable Steinberg license; the open SDK route is GPLv3.
+- Windows compatibility path: WASAPI through CPAL, using the stable device ID and default supported
+  stream format exposed by the host. It remains available through explicit `:wasapi` scripts and is
+  never selected silently after an ASIO failure.
 - macOS phase: CoreAudio.
 - Linux phase: JACK/ALSA subject to a separate support decision.
 
@@ -1077,7 +1077,9 @@ Audio Setup is a dense global panel available from Timeline and Playback. It exp
 device selection, supported rate/channel/format combinations, default or supported fixed buffers,
 estimated latency, per-channel meters and two-second 1 kHz/-20 dBFS channel tests, callback load,
 queue depth, underflows, and device faults. Successful profiles are atomically persisted in the
-Tauri app configuration directory.
+Tauri app configuration directory. ASIO profiles expose the vendor Hardware Setup panel. Driver
+rescans are stopped/disarmed operations because only one ASIO driver may be loaded at a time;
+profile probing and control-panel access release hardware ownership again when complete.
 
 Device loss policy:
 
@@ -1155,6 +1157,12 @@ can be exercised with real authored events:
   tick unchanged; no stale tempo region may leak quantization into that gap.
 - Keep the timeline dense: fixed track headers, horizontally zoomable lanes, no ornamental whitespace,
   compact numeric inspection, and direct transport/stage/arm actions.
+- Keep a searchable Media Pool dock in the Timeline Workspace. Hierarchical bins are durable project
+  data; Audio, Video, Missing, and Unused are derived Smart Bins. Dragging media to a compatible lane
+  places a clip, while dropping below the track list creates a compatible track when routing permits.
+- Clip move and trim gestures use an immutable baseline, movement threshold, live snapped ghost,
+  compatible cross-track targeting, invalid-placement feedback, Escape cancellation, edge auto-scroll,
+  and one history commit on pointer-up.
 
 The first Phase 5 editor slice now provides event-local markers, authored loop ranges, additive
 multi-selection, and bounded undo/redo history. Phase 5 still owns the advanced authoring that
@@ -1299,6 +1307,9 @@ interface Asset {
   id: string;
   kind: "video" | "audio" | "image" | "other";
   displayName: string;
+  binId?: string;
+  durationTick?: TimelineTick;
+  keywords?: string[];
   relativePath?: string;
   absolutePathHint?: string;
   byteLength: string;
@@ -1308,6 +1319,12 @@ interface Asset {
     durationTick?: TimelineTick;
     streams?: MediaStreamInfo[];
   };
+}
+
+interface AssetBin {
+  id: string;
+  name: string;
+  parentId?: string;
 }
 ```
 

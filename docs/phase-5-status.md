@@ -19,6 +19,14 @@ only immediate loop exits are currently executed by the scheduler.
 - Ruler overlays for markers and the active loop range.
 - Shift-click additive clip selection across timeline tracks.
 - Bounded 50-step undo/redo history for timeline project edits, including keyboard shortcuts.
+- Resolve-inspired Media Pool in the Timeline and Assets workspaces with nested bins, Smart Bins,
+  keyword search, usage state, and list/grid organization.
+- Pool-to-timeline drag placement on compatible tracks plus Cubase-style new-track creation when
+  media is dropped below the existing track list.
+- Snap-aware clip move and trim ghosts, invalid-target feedback, Escape cancellation, horizontal
+  edge auto-scroll, and compatible cross-track moves committed as one history step.
+- Multi-resolution, source-window-aware audio waveform rendering with stereo lanes, zero axes, and
+  visible clip fade curves.
 - Deterministic scheduler loop wrapping at the authored loop end, with a regression test.
 
 ## Remaining

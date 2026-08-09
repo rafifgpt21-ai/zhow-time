@@ -16,6 +16,9 @@ import {
   clearLoopRange,
   duplicateMediaClip,
   importAndPlaceMedia,
+  moveMediaClipToTrack,
+  placeAssetOnNewTrack,
+  placeAssetOnTrack,
   mediaClipDragPatch,
   removeMediaClips,
   removeTempoClip,
@@ -101,6 +104,77 @@ function projectWithEvent() {
 }
 
 describe('event timeline editing', () => {
+  it('places Media Pool assets on compatible tracks and creates tracks from empty-space drops', () => {
+    const base = projectWithEvent();
+    const asset = {
+      id: '10000000-0000-4000-8000-000000000071',
+      kind: 'audio' as const,
+      displayName: 'Sting.wav',
+      byteLength: '2048',
+      durationTick: '10000000',
+    };
+    const withAsset = { ...base, assets: [asset] };
+    const event = withAsset.eventGroups[0]?.events[0];
+    const audio = event?.tracks.find((track) => track.type === 'audio');
+    if (!event || !audio) throw new Error('test fixture is missing its audio track');
+
+    const placed = placeAssetOnTrack(
+      withAsset,
+      event.id,
+      audio.id,
+      asset.id,
+      100_000_000n,
+      '10000000-0000-4000-8000-000000000072',
+    );
+    expect(
+      placed.project.eventGroups[0]?.events[0]?.tracks
+        .find((track) => track.id === audio.id)
+        ?.clips?.at(-1),
+    ).toMatchObject({ assetId: asset.id, startTick: '100000000', durationTick: '10000000' });
+
+    const created = placeAssetOnNewTrack(placed.project, event.id, asset.id, 200_000_000n, {
+      trackId: '10000000-0000-4000-8000-000000000073',
+      clipId: '10000000-0000-4000-8000-000000000074',
+    });
+    expect(created.selection.trackId).toBe('10000000-0000-4000-8000-000000000073');
+    expect(created.project.eventGroups[0]?.events[0]?.tracks.at(-1)?.clips).toHaveLength(1);
+  });
+
+  it('moves clips between compatible tracks as one timeline operation', () => {
+    const base = projectWithEvent();
+    const asset = {
+      id: '10000000-0000-4000-8000-000000000081',
+      kind: 'audio' as const,
+      displayName: 'Move.wav',
+      byteLength: '1024',
+      durationTick: '10000000',
+    };
+    const withAsset = { ...base, assets: [asset] };
+    const event = withAsset.eventGroups[0]?.events[0];
+    const source = event?.tracks.find((track) => track.type === 'audio');
+    if (!event || !source) throw new Error('test fixture is missing its audio track');
+    const first = placeAssetOnTrack(
+      withAsset,
+      event.id,
+      source.id,
+      asset.id,
+      100_000_000n,
+      '10000000-0000-4000-8000-000000000082',
+    );
+    const second = placeAssetOnNewTrack(first.project, event.id, asset.id, 200_000_000n, {
+      trackId: '10000000-0000-4000-8000-000000000083',
+      clipId: '10000000-0000-4000-8000-000000000084',
+    });
+    const moved = moveMediaClipToTrack(
+      second.project,
+      first.selection,
+      second.selection.trackId,
+      300_000_000n,
+    );
+    const tracks = moved.project.eventGroups[0]?.events[0]?.tracks ?? [];
+    expect(tracks.find((track) => track.id === source.id)?.clips).toHaveLength(0);
+    expect(tracks.find((track) => track.id === second.selection.trackId)?.clips).toHaveLength(2);
+  });
   it('imports media, creates a typed track and extends the event when necessary', () => {
     const result = importAndPlaceMedia(
       projectWithEvent(),

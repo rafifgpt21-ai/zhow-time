@@ -12,7 +12,7 @@ pub use media::{
 pub use realtime::{
     AudioDeviceDescriptor, AudioDeviceInfo, AudioDeviceInventory, AudioProfile, AudioStreamOption,
     AudioTelemetry, CpalAudioOutput, default_audio_profile, enumerate_output_devices,
-    enumerate_output_devices_detailed,
+    enumerate_output_devices_detailed, open_asio_control_panel,
 };
 pub use resample::resample_planar_linear;
 pub use routing::{MAX_LOGICAL_CHANNELS, RoutingMatrix};

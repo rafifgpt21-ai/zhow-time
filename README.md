@@ -46,10 +46,14 @@ ZhowTime is available under the [MIT License](./LICENSE).
 - Compact horizontal event chain with independent live and staged selections.
 - Phase 5 timeline slice with event-local markers, authored loop ranges, Shift multi-selection, and
   bounded undo/redo history.
+- Docked Media Pool with hierarchical bins, derived Smart Bins, search/sort/list/grid views, and
+  drag-to-place media on compatible timeline tracks or a newly created track.
+- Cancellable clip move/trim ghosts with live snapped feedback, cross-track moves, invalid-drop
+  guidance, edge auto-scroll, and media-derived stereo waveform/fade rendering.
 - Edit, Rehearsal, and guarded Live modes with explicit simulated-output arming.
-- CPAL/WASAPI output with explicit arming, plus an opt-in CPAL/ASIO low-latency build for
-  multichannel interfaces. Both paths use a wait-free callback queue, matrix routing, atomic
-  metering, underflow telemetry, and device-fault pause behavior.
+- ASIO-first native Windows audio with explicit WASAPI compatibility builds. Both paths use a
+  wait-free callback queue, editable multichannel matrix routing, engine-owned track/output meters,
+  underflow telemetry, and device-fault pause behavior.
 - Symphonia media probing plus bounded decode/read-ahead and out-of-callback resampling.
 - Compact audio health/meter panel; video, DMX, and command meters remain simulated.
 - Physical DMX integration is intentionally scheduled after the audio and video engines.
@@ -105,7 +109,9 @@ The ASIO scripts automatically export the local SDK path and discover common LLV
 `LIBCLANG_PATH` can still be set explicitly when LLVM is installed elsewhere. The Audio Setup panel
 enumerates all registered ASIO drivers alongside WASAPI. Drivers that cannot currently be opened are
 shown as unavailable instead of being silently omitted. ASIO drivers are exclusive; stop transport
-and disarm outputs before switching profiles.
+and disarm outputs before switching profiles or rescanning. `HARDWARE SETUP` opens the selected
+vendor ASIO control panel after that driver profile has been applied. Applying a profile validates
+the stream but releases hardware ownership again while outputs remain disarmed.
 
 If LLVM is not installed system-wide, a local `libclang.dll` runtime is also supported:
 

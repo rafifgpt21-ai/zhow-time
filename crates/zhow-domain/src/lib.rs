@@ -17,6 +17,8 @@ pub struct ZhowProject {
     pub meta: ProjectMeta,
     pub settings: ProjectSettings,
     pub assets: Vec<Asset>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub asset_bins: Vec<AssetBin>,
     pub event_groups: Vec<EventGroup>,
 }
 
@@ -55,12 +57,27 @@ pub struct Asset {
     pub kind: AssetKind,
     pub display_name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bin_id: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_tick: Option<TimelineTick>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub keywords: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub relative_path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub absolute_path_hint: Option<String>,
     pub byte_length: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sha256: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AssetBin {
+    pub id: Uuid,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_id: Option<Uuid>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
@@ -295,10 +312,43 @@ impl ZhowProject {
         let mut ids = HashSet::new();
         ids.insert(self.project_id);
 
+        for bin in &self.asset_bins {
+            ensure_unique(&mut ids, bin.id)?;
+            if invalid_name(&bin.name)
+                || bin.parent_id.is_some_and(|parent_id| {
+                    parent_id == bin.id || !self.asset_bins.iter().any(|item| item.id == parent_id)
+                })
+            {
+                return Err(ValidationError::InvalidAssetBin(bin.id));
+            }
+            let mut visited = HashSet::from([bin.id]);
+            let mut parent_id = bin.parent_id;
+            while let Some(parent) = parent_id {
+                if !visited.insert(parent) {
+                    return Err(ValidationError::InvalidAssetBin(bin.id));
+                }
+                parent_id = self
+                    .asset_bins
+                    .iter()
+                    .find(|item| item.id == parent)
+                    .and_then(|item| item.parent_id);
+            }
+        }
         for asset in &self.assets {
             ensure_unique(&mut ids, asset.id)?;
             if asset.display_name.trim().is_empty()
                 || asset.display_name.chars().count() > 260
+                || asset
+                    .bin_id
+                    .is_some_and(|bin_id| !self.asset_bins.iter().any(|bin| bin.id == bin_id))
+                || asset
+                    .duration_tick
+                    .is_some_and(|duration| duration <= TimelineTick::ZERO)
+                || asset.keywords.len() > 100
+                || asset
+                    .keywords
+                    .iter()
+                    .any(|keyword| keyword.trim().is_empty() || keyword.chars().count() > 80)
                 || asset
                     .relative_path
                     .as_ref()
@@ -576,6 +626,8 @@ pub enum ValidationError {
     InvalidMasterValue,
     #[error("asset {0} has invalid metadata")]
     InvalidAsset(Uuid),
+    #[error("asset bin {0} has invalid metadata or hierarchy")]
+    InvalidAssetBin(Uuid),
     #[error("event group {0} has invalid metadata")]
     InvalidEventGroup(Uuid),
     #[error("event {0} has invalid metadata")]

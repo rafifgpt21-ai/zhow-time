@@ -125,6 +125,24 @@ export async function sendAudioTestTone(channel: number, stop = false): Promise<
   return requestId;
 }
 
+export async function openAudioControlPanel(deviceId: string): Promise<string> {
+  const requestId = crypto.randomUUID();
+  if (window.__TAURI_INTERNALS__) {
+    const { invoke } = await import('@tauri-apps/api/core');
+    await invoke('open_audio_control_panel', { requestId, deviceId });
+  } else {
+    emit({
+      type: 'audioControlPanelResult',
+      result: {
+        requestId,
+        accepted: false,
+        message: 'ASIO Hardware Setup is available only in the native Windows build',
+      },
+    });
+  }
+  return requestId;
+}
+
 export async function loadAudioSettings(): Promise<AudioProfile | null> {
   if (window.__TAURI_INTERNALS__) {
     const { invoke } = await import('@tauri-apps/api/core');
@@ -408,6 +426,14 @@ function simulatedSnapshot(): EngineSnapshot {
       profileBackend: simulatedAudioProfile.backend,
       profileDeviceId: simulatedAudioProfile.deviceId,
       monitoring: true,
+      trackPeaks:
+        active?.event.tracks
+          .filter((track) => track.type === 'audio')
+          .map((track, index) => ({
+            trackId: track.id,
+            peak:
+              transportState === 'playing' && !track.muted ? Math.max(0.08, 0.68 - index * 0.1) : 0,
+          })) ?? [],
     },
     video: {
       backend: 'Browser media simulation',

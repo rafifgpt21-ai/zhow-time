@@ -231,6 +231,7 @@ pub fn create_project(
             master_dimmer: 1.0,
         },
         assets: Vec::new(),
+        asset_bins: Vec::new(),
         event_groups: Vec::<EventGroup>::new(),
     };
     project.validate().map_err(|error| error.to_string())?;

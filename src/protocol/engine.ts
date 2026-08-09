@@ -36,6 +36,12 @@ export interface AudioStatus {
   profileBackend: string;
   profileDeviceId: string;
   monitoring: boolean;
+  trackPeaks: AudioTrackPeak[];
+}
+
+export interface AudioTrackPeak {
+  trackId: string;
+  peak: number;
 }
 
 export interface AudioStreamOption {
@@ -91,6 +97,12 @@ export interface AudioTestToneResult {
   message: string;
   channel: number;
   playing: boolean;
+}
+
+export interface AudioControlPanelResult {
+  requestId: string;
+  accepted: boolean;
+  message: string;
 }
 
 export interface VideoStatus {
@@ -170,7 +182,8 @@ export type EngineEvent =
   | { type: 'commandResult'; result: PlaybackCommandResult }
   | { type: 'audioInventory'; inventory: AudioDeviceInventory }
   | { type: 'audioConfigurationResult'; result: AudioConfigurationResult }
-  | { type: 'audioTestToneResult'; result: AudioTestToneResult };
+  | { type: 'audioTestToneResult'; result: AudioTestToneResult }
+  | { type: 'audioControlPanelResult'; result: AudioControlPanelResult };
 
 export function formatTick(tick: string): string {
   const value = BigInt(tick);

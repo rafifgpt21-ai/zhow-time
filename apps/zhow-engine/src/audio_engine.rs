@@ -5,11 +5,12 @@ use uuid::Uuid;
 use zhow_audio::{
     AudioDeviceInfo, AudioDeviceInventory, AudioError, AudioProfile, AudioTelemetry,
     CpalAudioOutput, ReadAheadMessage, ReadAheadStream, RoutingMatrix, default_audio_profile,
-    enumerate_output_devices_detailed, probe_audio, resample_planar_linear, spawn_read_ahead,
+    enumerate_output_devices_detailed, open_asio_control_panel, probe_audio,
+    resample_planar_linear, spawn_read_ahead,
 };
 use zhow_domain::{AssetKind, ZhowProject};
 use zhow_project::{AssetResolution, scan_assets};
-use zhow_protocol::v1::AudioStatus;
+use zhow_protocol::v1::{AudioStatus, AudioTrackPeak};
 
 const READ_AHEAD_MILLISECONDS: u64 = 750;
 const READ_AHEAD_LOW_WATER_MILLISECONDS: u64 = 500;
@@ -37,10 +38,13 @@ pub struct AudioController {
     sources: Vec<ActiveSource>,
     render_cursor_frame: u64,
     test_tone: Option<TestToneState>,
+    master_gain: f32,
+    track_peaks: HashMap<Uuid, f32>,
 }
 
 #[derive(Clone)]
 struct AudioSourcePlan {
+    track_id: Uuid,
     path: PathBuf,
     gain: f32,
     pan: f32,
@@ -77,6 +81,23 @@ struct TestToneState {
     remaining_frames: u64,
     phase: f64,
     drain_until_sample_position: Option<u64>,
+}
+
+#[derive(Clone, Copy)]
+struct RenderRequest {
+    frame_count: u64,
+    render_start_frame: u64,
+    sample_rate: u32,
+    physical_channels: u16,
+    master_gain: f32,
+}
+
+struct AudioStatusState<'a> {
+    media_ready: u32,
+    media_faults: u32,
+    fault: &'a str,
+    monitoring: bool,
+    track_peaks: &'a HashMap<Uuid, f32>,
 }
 
 impl AudioController {
@@ -126,11 +147,37 @@ impl AudioController {
             sources: Vec::new(),
             render_cursor_frame: 0,
             test_tone: None,
+            master_gain: 1.0,
+            track_peaks: HashMap::new(),
         }
     }
 
     pub fn refresh_inventory(&mut self) -> Result<AudioDeviceInventory, AudioError> {
-        self.inventory = enumerate_output_devices_detailed()?;
+        let restore_profile = self
+            .profile
+            .clone()
+            .filter(|profile| profile.backend.eq_ignore_ascii_case("asio"))
+            .filter(|_| self.output.is_some());
+        if restore_profile.is_some() {
+            drop(self.output.take());
+        }
+        let discovered = match enumerate_output_devices_detailed() {
+            Ok(inventory) => inventory,
+            Err(error) => {
+                if let Some(profile) = restore_profile {
+                    if let Err(restore_error) = self.configure(profile) {
+                        return Err(AudioError::Device(format!(
+                            "{error}; previous ASIO stream could not be restored: {restore_error}"
+                        )));
+                    }
+                }
+                return Err(error);
+            }
+        };
+        self.inventory = discovered;
+        if let Some(profile) = restore_profile {
+            self.configure(profile)?;
+        }
         Ok(self.inventory.clone())
     }
 
@@ -142,7 +189,7 @@ impl AudioController {
         self.profile.clone()
     }
 
-    pub fn configure(&mut self, profile: AudioProfile) -> Result<(), AudioError> {
+    fn configure(&mut self, profile: AudioProfile) -> Result<(), AudioError> {
         let queue_frames = profile.sample_rate.max(1) as usize;
         let needs_exclusive_reconfigure = self
             .profile
@@ -203,6 +250,35 @@ impl AudioController {
         Ok(())
     }
 
+    pub fn apply_profile(&mut self, profile: AudioProfile) -> Result<(), AudioError> {
+        let result = self.configure(profile);
+        // Applying a machine profile probes the real stream and records its actual format, but
+        // does not retain hardware ownership while outputs are disarmed.
+        drop(self.output.take());
+        result
+    }
+
+    pub fn open_control_panel(&mut self, device_id: &str) -> Result<(), AudioError> {
+        let profile = self
+            .profile
+            .as_ref()
+            .ok_or_else(|| AudioError::Device("no audio profile is configured".into()))?;
+        if !profile.backend.eq_ignore_ascii_case("asio") || profile.device_id != device_id {
+            return Err(AudioError::Device(
+                "apply the selected ASIO driver before opening Hardware Setup".into(),
+            ));
+        }
+        let opened_for_panel = self.output.is_none();
+        if opened_for_panel {
+            self.ensure_monitor_output()?;
+        }
+        let result = open_asio_control_panel();
+        if opened_for_panel {
+            drop(self.output.take());
+        }
+        result
+    }
+
     pub fn ensure_monitor_output(&mut self) -> Result<(), AudioError> {
         if self.output.is_some() {
             return Ok(());
@@ -255,6 +331,8 @@ impl AudioController {
         self.prepared_event = None;
         self.sources.clear();
         self.render_cursor_frame = 0;
+        self.master_gain = project.settings.master_volume;
+        self.track_peaks.clear();
         if project_path.is_empty() {
             self.media_faults = project
                 .assets
@@ -313,6 +391,7 @@ impl AudioController {
                             .and_then(|asset_id| {
                                 resolved_audio_plan(
                                     &resolutions,
+                                    track.id,
                                     asset_id,
                                     audio,
                                     AudioClipTiming {
@@ -334,6 +413,7 @@ impl AudioController {
                             .filter_map(|clip| {
                                 resolved_audio_plan(
                                     &resolutions,
+                                    track.id,
                                     clip.asset_id,
                                     audio,
                                     AudioClipTiming {
@@ -358,9 +438,7 @@ impl AudioController {
 
     pub fn set_armed(&mut self, armed: bool) -> Result<(), AudioError> {
         if !armed {
-            if let Some(output) = &self.output {
-                output.set_playing(false);
-            }
+            drop(self.output.take());
             self.previous_playing = false;
             self.last_project_tick = 0;
             self.render_cursor_frame = 0;
@@ -409,11 +487,15 @@ impl AudioController {
                 let mut render = if should_play {
                     render_frames(
                         &mut self.sources,
-                        missing_frames,
-                        self.render_cursor_frame,
-                        before.sample_rate,
-                        before.channels,
+                        RenderRequest {
+                            frame_count: missing_frames,
+                            render_start_frame: self.render_cursor_frame,
+                            sample_rate: before.sample_rate,
+                            physical_channels: before.channels,
+                            master_gain: self.master_gain,
+                        },
                         &mut self.media_faults,
+                        &mut self.track_peaks,
                     )
                 } else {
                     silence_frames(missing_frames, before.channels)
@@ -511,27 +593,36 @@ impl AudioController {
         to_wire_status(
             telemetry.as_ref(),
             self.available_device.as_ref(),
-            self.media_ready,
-            self.media_faults,
-            &self.fault,
             self.profile.as_ref(),
-            self.output.is_some(),
+            AudioStatusState {
+                media_ready: self.media_ready,
+                media_faults: self.media_faults,
+                fault: &self.fault,
+                monitoring: self.output.is_some(),
+                track_peaks: &self.track_peaks,
+            },
         )
     }
 }
 
 fn render_frames(
     sources: &mut [ActiveSource],
-    frame_count: u64,
-    render_start_frame: u64,
-    sample_rate: u32,
-    physical_channels: u16,
+    request: RenderRequest,
     media_faults: &mut u32,
+    track_peaks: &mut HashMap<Uuid, f32>,
 ) -> Option<Vec<f32>> {
+    let RenderRequest {
+        frame_count,
+        render_start_frame,
+        sample_rate,
+        physical_channels,
+        master_gain,
+    } = request;
     let frames = usize::try_from(frame_count).ok()?;
     let channels = usize::from(physical_channels);
     let sample_count = frames.checked_mul(channels)?;
     let mut output = vec![0.0_f32; sample_count];
+    track_peaks.clear();
 
     let render_end_frame = render_start_frame.saturating_add(frame_count);
     for source in sources {
@@ -577,15 +668,24 @@ fn render_frames(
                 let destination =
                     destination_offset + usize::try_from(frame).ok()? * channels + channel;
                 if let Some(sample) = source.routed.pop_front() {
-                    output[destination] += sample * fade;
+                    let sample = sample * fade;
+                    output[destination] += sample;
+                    track_peaks
+                        .entry(source.plan.track_id)
+                        .and_modify(|peak| *peak = peak.max(sample.abs()))
+                        .or_insert_with(|| sample.abs());
                 }
             }
         }
     }
-    for sample in &mut output {
-        *sample = sample.clamp(-1.0, 1.0);
-    }
+    apply_master_gain(&mut output, master_gain);
     Some(output)
+}
+
+fn apply_master_gain(output: &mut [f32], master_gain: f32) {
+    for sample in output {
+        *sample = (*sample * master_gain).clamp(-1.0, 1.0);
+    }
 }
 
 fn silence_frames(frame_count: u64, channels: u16) -> Option<Vec<f32>> {
@@ -751,6 +851,7 @@ fn ticks_to_frames(ticks: i64, sample_rate: u32, playback_rate: f32) -> u64 {
 
 fn resolved_audio_plan(
     resolutions: &HashMap<Uuid, AssetResolution>,
+    track_id: Uuid,
     asset_id: Uuid,
     audio: &zhow_domain::AudioTrackSettings,
     timing: AudioClipTiming,
@@ -760,6 +861,7 @@ fn resolved_audio_plan(
         AssetResolution::Missing => return None,
     };
     Some(AudioSourcePlan {
+        track_id,
         path,
         gain: 10.0_f32.powf(audio.gain_db / 20.0),
         pan: audio.pan,
@@ -784,11 +886,8 @@ fn mark_source_fault(source: &mut ActiveSource, media_faults: &mut u32, _error: 
 fn to_wire_status(
     telemetry: Option<&AudioTelemetry>,
     available: Option<&AudioDeviceInfo>,
-    media_ready: u32,
-    media_faults: u32,
-    fault: &str,
     profile: Option<&AudioProfile>,
-    monitoring: bool,
+    state: AudioStatusState<'_>,
 ) -> AudioStatus {
     AudioStatus {
         backend: telemetry.map_or_else(|| "CPAL".into(), |value| value.backend.clone()),
@@ -827,12 +926,24 @@ fn to_wire_status(
         recovering: telemetry.is_some_and(|value| value.recovering),
         playing: telemetry.is_some_and(|value| value.playing),
         peaks: telemetry.map_or_else(Vec::new, |value| value.peaks.clone()),
-        media_ready,
-        media_faults,
-        fault: fault.into(),
+        media_ready: state.media_ready,
+        media_faults: state.media_faults,
+        fault: state.fault.into(),
         profile_backend: profile.map_or_else(String::new, |value| value.backend.clone()),
         profile_device_id: profile.map_or_else(String::new, |value| value.device_id.clone()),
-        monitoring,
+        monitoring: state.monitoring,
+        track_peaks: {
+            let mut peaks = state
+                .track_peaks
+                .iter()
+                .map(|(track_id, peak)| AudioTrackPeak {
+                    track_id: track_id.to_string(),
+                    peak: *peak,
+                })
+                .collect::<Vec<_>>();
+            peaks.sort_by(|left, right| left.track_id.cmp(&right.track_id));
+            peaks
+        },
     }
 }
 
@@ -867,5 +978,38 @@ mod tests {
         assert!(samples.iter().all(|sample| sample.abs() <= TEST_TONE_LEVEL));
         assert_eq!(samples[9], 0.0);
         assert_eq!(samples[11], 0.0);
+    }
+
+    #[test]
+    fn project_master_gain_is_applied_before_output_clipping() {
+        let mut output = [0.8, -0.5, 2.0];
+
+        apply_master_gain(&mut output, 0.5);
+
+        assert_eq!(output, [0.4, -0.25, 1.0]);
+    }
+
+    #[test]
+    fn wire_status_carries_stable_track_meter_identity() {
+        let first = Uuid::parse_str("10000000-0000-4000-8000-000000000001").expect("uuid");
+        let second = Uuid::parse_str("10000000-0000-4000-8000-000000000002").expect("uuid");
+        let peaks = HashMap::from([(second, 0.25), (first, 0.75)]);
+
+        let status = to_wire_status(
+            None,
+            None,
+            None,
+            AudioStatusState {
+                media_ready: 0,
+                media_faults: 0,
+                fault: "",
+                monitoring: false,
+                track_peaks: &peaks,
+            },
+        );
+
+        assert_eq!(status.track_peaks.len(), 2);
+        assert_eq!(status.track_peaks[0].track_id, first.to_string());
+        assert_eq!(status.track_peaks[0].peak, 0.75);
     }
 }

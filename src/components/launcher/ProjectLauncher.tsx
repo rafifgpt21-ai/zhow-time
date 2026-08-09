@@ -25,6 +25,7 @@ export function ProjectLauncher({ repository, onOpen }: ProjectLauncherProps) {
   const [recoveries, setRecoveries] = useState<RecoveryCandidate[]>([]);
   const [selectedPath, setSelectedPath] = useState<string | null>(null);
   const [search, setSearch] = useState('');
+  const [view, setView] = useState<'grid' | 'list'>('grid');
   const [showNew, setShowNew] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -168,7 +169,12 @@ export function ProjectLauncher({ repository, onOpen }: ProjectLauncherProps) {
   return (
     <section className="launcher-workspace">
       <aside className="action-rail" aria-label="Project actions">
-        <div className="rail-heading">PROJECTS</div>
+        <div className="rail-heading">PROJECT LIBRARIES</div>
+        <button type="button" className="active project-library-button">
+          <span>●</span>
+          Local Library
+        </button>
+        <div className="rail-heading launcher-action-heading">ACTIONS</div>
         <button
           type="button"
           className={showNew ? 'active' : ''}
@@ -207,7 +213,7 @@ export function ProjectLauncher({ repository, onOpen }: ProjectLauncherProps) {
 
       <section className="recent-pane">
         <div className="pane-toolbar">
-          <strong>Recent Projects</strong>
+          <strong>Project Manager</strong>
           <span>{filteredRecents.length}</span>
           <label className="search-field">
             <span aria-hidden="true">⌕</span>
@@ -220,9 +226,25 @@ export function ProjectLauncher({ repository, onOpen }: ProjectLauncherProps) {
               }}
             />
           </label>
+          <button
+            type="button"
+            className={view === 'grid' ? 'active' : ''}
+            aria-label="Project thumbnail view"
+            onClick={() => setView('grid')}
+          >
+            ▦
+          </button>
+          <button
+            type="button"
+            className={view === 'list' ? 'active' : ''}
+            aria-label="Project list view"
+            onClick={() => setView('list')}
+          >
+            ☷
+          </button>
         </div>
 
-        <div className="recent-table" role="table" aria-label="Recent projects">
+        <div className={`recent-table view-${view}`} role="table" aria-label="Recent projects">
           <div className="recent-table-head" role="row">
             <span role="columnheader" aria-label="Pinned" />
             <span role="columnheader">Name</span>

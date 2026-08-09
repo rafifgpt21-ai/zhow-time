@@ -19,6 +19,7 @@ import { EventTimelineWorkspace } from '../timeline/EventTimelineWorkspace';
 import { useEngineStore } from '../../store/engineStore';
 import { AudioSetupDialog } from '../audio/AudioSetupDialog';
 import { ContextMenu, type ContextMenuState } from '../common/ContextMenu';
+import { MediaPool } from '../assets/MediaPool';
 import type { ProjectWorkspaceName } from '../window/AppTitleBar';
 
 interface ProjectWorkspaceProps {
@@ -157,7 +158,7 @@ export function ProjectWorkspace({
     }
   };
 
-  const importToLibrary = async () => {
+  const importToLibrary = async (binId?: string) => {
     setBusy(true);
     try {
       const paths = await pickMediaPaths();
@@ -169,9 +170,9 @@ export function ProjectWorkspace({
           .map((asset) => asset.absolutePathHint?.toLocaleLowerCase())
           .filter(Boolean),
       );
-      const unique = imported.filter(
-        (asset) => !existingPaths.has(asset.absolutePathHint?.toLocaleLowerCase()),
-      );
+      const unique = imported
+        .filter((asset) => !existingPaths.has(asset.absolutePathHint?.toLocaleLowerCase()))
+        .map((asset) => ({ ...asset, ...(binId ? { binId } : {}) }));
       onChange({
         ...openProject,
         dirty: true,
@@ -190,8 +191,49 @@ export function ProjectWorkspace({
     }
   };
 
+  const effectiveSelectedAssetId = openProject.project.assets.some(
+    (asset) => asset.id === selectedAssetId,
+  )
+    ? selectedAssetId
+    : (openProject.project.assets[0]?.id ?? null);
   const selectedAsset =
-    openProject.project.assets.find((asset) => asset.id === selectedAssetId) ?? null;
+    openProject.project.assets.find((asset) => asset.id === effectiveSelectedAssetId) ?? null;
+
+  const openAssetContext = (
+    pointer: React.MouseEvent,
+    asset: NonNullable<typeof selectedAsset>,
+  ) => {
+    pointer.preventDefault();
+    pointer.stopPropagation();
+    setSelectedAssetId(asset.id);
+    const sourcePath = asset.absolutePathHint ?? asset.relativePath;
+    setContextMenu({
+      x: pointer.clientX,
+      y: pointer.clientY,
+      label: asset.displayName,
+      items: [
+        { id: 'inspect', label: 'Show in inspector', onSelect: () => setSelectedAssetId(asset.id) },
+        { id: 'relink', label: 'Relink media…', onSelect: () => void relink(asset.id) },
+        {
+          id: 'copy-path',
+          label: 'Copy source path',
+          disabled: !sourcePath,
+          onSelect: () => {
+            if (sourcePath) void navigator.clipboard.writeText(sourcePath);
+          },
+        },
+        {
+          id: 'rebuild-cache',
+          label: 'Rebuild waveform / filmstrip cache',
+          separatorBefore: true,
+          onSelect: () => {
+            clearMediaVisualCache();
+            setMessage('Media visual cache cleared; visible assets will rebuild');
+          },
+        },
+      ],
+    });
+  };
 
   return (
     <section className="project-workspace">
@@ -216,93 +258,17 @@ export function ProjectWorkspace({
           />
         ) : (
           <section className="asset-workspace">
-            <section className="asset-pane">
-              <div className="pane-toolbar">
-                <strong>Assets</strong>
-                <span>{openProject.project.assets.length}</span>
-                <span className="toolbar-spacer" />
-                <button type="button" onClick={() => void importToLibrary()} disabled={busy}>
-                  + Import Media
-                </button>
-                <button type="button" onClick={() => void relink()} disabled={!selectedAssetId}>
-                  Relink
-                </button>
-              </div>
-              <div className="asset-table">
-                <div className="asset-table-head">
-                  <span>Name</span>
-                  <span>Type</span>
-                  <span>Size</span>
-                  <span>Status</span>
-                </div>
-                {openProject.project.assets.map((asset) => {
-                  const ready = Boolean(asset.relativePath || asset.absolutePathHint);
-                  return (
-                    <button
-                      type="button"
-                      key={asset.id}
-                      className={asset.id === selectedAssetId ? 'asset-row selected' : 'asset-row'}
-                      onClick={() => setSelectedAssetId(asset.id)}
-                      onContextMenu={(pointer) => {
-                        pointer.preventDefault();
-                        pointer.stopPropagation();
-                        setSelectedAssetId(asset.id);
-                        const sourcePath = asset.absolutePathHint ?? asset.relativePath;
-                        setContextMenu({
-                          x: pointer.clientX,
-                          y: pointer.clientY,
-                          label: asset.displayName,
-                          items: [
-                            {
-                              id: 'inspect',
-                              label: 'Show in inspector',
-                              onSelect: () => setSelectedAssetId(asset.id),
-                            },
-                            {
-                              id: 'relink',
-                              label: 'Relink media…',
-                              onSelect: () => void relink(asset.id),
-                            },
-                            {
-                              id: 'copy-path',
-                              label: 'Copy source path',
-                              disabled: !sourcePath,
-                              onSelect: () => {
-                                if (sourcePath) void navigator.clipboard.writeText(sourcePath);
-                              },
-                            },
-                            {
-                              id: 'rebuild-cache',
-                              label: 'Rebuild waveform / filmstrip cache',
-                              separatorBefore: true,
-                              onSelect: () => {
-                                clearMediaVisualCache();
-                                setMessage(
-                                  'Media visual cache cleared; visible assets will rebuild',
-                                );
-                              },
-                            },
-                          ],
-                        });
-                      }}
-                    >
-                      <span>{asset.displayName}</span>
-                      <span>{asset.kind}</span>
-                      <span>{formatBytes(Number(asset.byteLength))}</span>
-                      <span className={ready ? 'status-ok' : 'status-fault'}>
-                        {ready ? 'Ready' : 'Missing'}
-                      </span>
-                    </button>
-                  );
-                })}
-                {openProject.project.assets.length === 0 && (
-                  <div className="empty-table compact-empty">
-                    <strong>No assets</strong>
-                    <span>Asset indexing is ready for imported media references.</span>
-                  </div>
-                )}
-              </div>
-            </section>
+            <MediaPool
+              project={openProject.project}
+              selectedAssetId={effectiveSelectedAssetId}
+              busy={busy}
+              onSelectAsset={setSelectedAssetId}
+              onProjectChange={(project) =>
+                onChange({ ...openProject, project, dirty: true, recovered: false })
+              }
+              onImport={(binId) => void importToLibrary(binId)}
+              onAssetContext={openAssetContext}
+            />
             <aside className="inspector-pane">
               <div className="pane-heading">
                 <div>
@@ -321,6 +287,8 @@ export function ProjectWorkspace({
                     <dd>{selectedAsset.absolutePathHint ?? '—'}</dd>
                     <dt>Checksum</dt>
                     <dd>{selectedAsset.sha256 ?? 'Not indexed'}</dd>
+                    <dt>Keywords</dt>
+                    <dd>{selectedAsset.keywords?.join(', ') || '—'}</dd>
                   </>
                 ) : (
                   <>
@@ -389,11 +357,4 @@ export function ProjectWorkspace({
       <ContextMenu menu={contextMenu} onClose={() => setContextMenu(null)} />
     </section>
   );
-}
-
-function formatBytes(value: number): string {
-  if (!Number.isFinite(value) || value <= 0) return '0 B';
-  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
-  const index = Math.min(Math.floor(Math.log(value) / Math.log(1024)), units.length - 1);
-  return `${(value / 1024 ** index).toFixed(index === 0 ? 0 : 1)} ${units[index]}`;
 }

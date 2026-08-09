@@ -13,9 +13,10 @@ use zhow_domain::ZhowProject;
 use zhow_protocol::v1::Envelope;
 use zhow_protocol::v1::envelope::Payload;
 use zhow_protocol::v1::{
-    AudioConfigurationResult, AudioDeviceInventory, AudioDeviceInventoryRequest, AudioProfile,
-    AudioStatus, AudioTestTone, AudioTestToneResult, ConfigureAudio, EngineSnapshot, Heartbeat,
-    Hello, LoadShowPlan, PlaybackAction, PlaybackCommand, PlaybackCommandResult, VideoStatus,
+    AudioConfigurationResult, AudioControlPanelRequest, AudioControlPanelResult,
+    AudioDeviceInventory, AudioDeviceInventoryRequest, AudioProfile, AudioStatus, AudioTestTone,
+    AudioTestToneResult, ConfigureAudio, EngineSnapshot, Heartbeat, Hello, LoadShowPlan,
+    PlaybackAction, PlaybackCommand, PlaybackCommandResult, VideoStatus,
 };
 use zhow_protocol::{PROTOCOL_VERSION, envelope, read_envelope, write_envelope};
 
@@ -79,6 +80,9 @@ pub enum EngineEvent {
     AudioTestToneResult {
         result: AudioTestToneResultDto,
     },
+    AudioControlPanelResult {
+        result: AudioControlPanelResultDto,
+    },
 }
 
 #[derive(Debug, Clone, Copy, Serialize)]
@@ -140,6 +144,14 @@ pub struct AudioStatusDto {
     profile_backend: String,
     profile_device_id: String,
     monitoring: bool,
+    track_peaks: Vec<AudioTrackPeakDto>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AudioTrackPeakDto {
+    track_id: String,
+    peak: f32,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -207,6 +219,14 @@ pub struct AudioTestToneResultDto {
     message: String,
     channel: u32,
     playing: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AudioControlPanelResultDto {
+    request_id: String,
+    accepted: bool,
+    message: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -415,6 +435,25 @@ pub fn send_audio_test_tone(
         .map_err(|_| "native engine is not connected".into())
 }
 
+#[tauri::command]
+pub fn open_audio_control_panel(
+    state: tauri::State<'_, Arc<EngineBridge>>,
+    request_id: String,
+    device_id: String,
+) -> Result<(), String> {
+    let message = envelope(Payload::AudioControlPanelRequest(
+        AudioControlPanelRequest {
+            request_id,
+            device_id,
+        },
+    ));
+    state
+        .outgoing
+        .send(message)
+        .map(|_| ())
+        .map_err(|_| "native engine is not connected".into())
+}
+
 pub async fn run_manager(bridge: Arc<EngineBridge>) {
     bridge.publish(EngineEvent::Connection {
         status: ConnectionStatus::Connecting,
@@ -537,6 +576,11 @@ async fn connect_and_stream(
                     }
                     Some(Payload::AudioTestToneResult(result)) => {
                         bridge.publish(EngineEvent::AudioTestToneResult {
+                            result: result.into(),
+                        });
+                    }
+                    Some(Payload::AudioControlPanelResult(result)) => {
+                        bridge.publish(EngineEvent::AudioControlPanelResult {
                             result: result.into(),
                         });
                     }
@@ -714,6 +758,14 @@ impl From<AudioStatus> for AudioStatusDto {
             profile_backend: status.profile_backend,
             profile_device_id: status.profile_device_id,
             monitoring: status.monitoring,
+            track_peaks: status
+                .track_peaks
+                .into_iter()
+                .map(|value| AudioTrackPeakDto {
+                    track_id: value.track_id,
+                    peak: value.peak,
+                })
+                .collect(),
         }
     }
 }
@@ -802,6 +854,16 @@ impl From<AudioTestToneResult> for AudioTestToneResultDto {
             message: result.message,
             channel: result.channel,
             playing: result.playing,
+        }
+    }
+}
+
+impl From<AudioControlPanelResult> for AudioControlPanelResultDto {
+    fn from(result: AudioControlPanelResult) -> Self {
+        Self {
+            request_id: result.request_id,
+            accepted: result.accepted,
+            message: result.message,
         }
     }
 }

@@ -1,4 +1,4 @@
-#[cfg(all(target_os = "windows", feature = "asio"))]
+#[cfg(all(target_os = "windows", target_env = "msvc", feature = "asio"))]
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
@@ -462,9 +462,34 @@ fn registered_asio_driver_names() -> Vec<String> {
     names.into_values().collect()
 }
 
-#[cfg(not(all(target_os = "windows", feature = "asio")))]
+#[cfg(not(all(target_os = "windows", target_env = "msvc", feature = "asio")))]
 fn registered_asio_driver_names() -> Vec<String> {
     Vec::new()
+}
+
+#[cfg(all(target_os = "windows", feature = "asio"))]
+pub fn open_asio_control_panel() -> Result<(), AudioError> {
+    unsafe extern "C" {
+        #[link_name = "\u{1}?ASIOControlPanel@@YAJXZ"]
+        fn asio_control_panel() -> i32;
+    }
+
+    // The ASIO SDK explicitly documents the return code as informational for control panels.
+    // Still surface the standard negative ASIO error range when a driver rejects the request.
+    let result = unsafe { asio_control_panel() };
+    if result < 0 {
+        return Err(AudioError::Device(format!(
+            "ASIO driver did not provide a control panel (error {result})"
+        )));
+    }
+    Ok(())
+}
+
+#[cfg(not(all(target_os = "windows", feature = "asio")))]
+pub fn open_asio_control_panel() -> Result<(), AudioError> {
+    Err(AudioError::Device(
+        "ASIO control panel support is not compiled in this build".into(),
+    ))
 }
 
 pub fn default_audio_profile(

@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it } from 'vitest';
 
@@ -37,15 +37,19 @@ describe('App', () => {
 
     await user.keyboard('{Control>}2{/Control}');
     expect(await screen.findByText('CLIP INSPECTOR')).toBeVisible();
+    const audioRoute = screen.getByLabelText('House Open audio output bus');
+    await user.selectOptions(audioRoute, '3,4');
+    expect(audioRoute).toHaveValue('3,4');
     expect(screen.queryByLabelText('Timeline follow mode')).not.toBeInTheDocument();
     expect(localStorage.getItem('zhowtime.workspace.v1')).toBe('timeline');
 
     await user.click(screen.getByRole('button', { name: /ASSETS/ }));
-    expect(
-      await screen.findByText('Asset indexing is ready for imported media references.'),
-    ).toBeVisible();
+    const mediaPool = await screen.findByRole('region', { name: 'Media Pool' });
+    expect(within(mediaPool).getByText('House Ambience.wav')).toBeVisible();
+    expect(within(mediaPool).getByText('Stage Look.mov')).toBeVisible();
 
     await user.click(screen.getByRole('button', { name: /PLAYBACK/ }));
+    expect(await screen.findByLabelText('House Open audio mixer output')).toHaveValue('3,4');
 
     const go = screen.getByRole('button', { name: 'GO' });
     await waitFor(() => expect(go).toBeEnabled());

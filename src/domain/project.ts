@@ -45,10 +45,19 @@ export interface ProjectAsset {
   id: string;
   kind: 'video' | 'audio' | 'image' | 'other';
   displayName: string;
+  binId?: string;
+  durationTick?: string;
+  keywords?: string[];
   relativePath?: string;
   absolutePathHint?: string;
   byteLength: string;
   sha256?: string;
+}
+
+export interface AssetBin {
+  id: string;
+  name: string;
+  parentId?: string;
 }
 
 export interface ProjectTrack {
@@ -152,6 +161,7 @@ export interface ZhowProject {
   meta: ProjectMeta;
   settings: ProjectSettings;
   assets: ProjectAsset[];
+  assetBins?: AssetBin[];
   eventGroups: EventGroup[];
 }
 
@@ -217,6 +227,7 @@ export function createProject(
       masterDimmer: 1,
     },
     assets: [],
+    assetBins: [],
     eventGroups: [],
   };
 }
@@ -269,6 +280,38 @@ export function validateProject(value: unknown): ValidationIssue[] {
 
   project.assets.forEach((asset, index) => {
     addUniqueId(ids, asset.id, `/assets/${index}/id`, issues);
+  });
+
+  const assetBinIds = new Set((project.assetBins ?? []).map((bin) => bin.id));
+  project.assetBins?.forEach((bin, index) => {
+    addUniqueId(ids, bin.id, `/assetBins/${index}/id`, issues);
+    if (bin.parentId && !assetBinIds.has(bin.parentId)) {
+      issues.push({
+        path: `/assetBins/${index}/parentId`,
+        message: 'Asset bin parent must reference another bin',
+      });
+    }
+    const visited = new Set<string>([bin.id]);
+    let parentId = bin.parentId;
+    while (parentId) {
+      if (visited.has(parentId)) {
+        issues.push({
+          path: `/assetBins/${index}/parentId`,
+          message: 'Asset bins cannot contain a parent cycle',
+        });
+        break;
+      }
+      visited.add(parentId);
+      parentId = project.assetBins?.find((candidate) => candidate.id === parentId)?.parentId;
+    }
+  });
+  project.assets.forEach((asset, index) => {
+    if (asset.binId && !assetBinIds.has(asset.binId)) {
+      issues.push({
+        path: `/assets/${index}/binId`,
+        message: 'Asset bin must reference an existing bin',
+      });
+    }
   });
 
   project.eventGroups.forEach((group, groupIndex) => {
@@ -539,40 +582,111 @@ export function markProjectModified(project: ZhowProject, now = new Date()): Zho
 
 export function createPhaseTwoDemoShow(project: ZhowProject): ZhowProject {
   const seconds = (value: number) => (PROJECT_TICKS_PER_SECOND * BigInt(value)).toString();
+  const footageBinId = crypto.randomUUID();
+  const audioBinId = crypto.randomUUID();
+  const graphicsBinId = crypto.randomUUID();
+  const ambienceAssetId = crypto.randomUUID();
+  const musicAssetId = crypto.randomUUID();
+  const stageVideoAssetId = crypto.randomUUID();
+  const sponsorVideoAssetId = crypto.randomUUID();
+  const demoAssets: ProjectAsset[] = [
+    {
+      id: ambienceAssetId,
+      kind: 'audio',
+      displayName: 'House Ambience.wav',
+      binId: audioBinId,
+      durationTick: seconds(60),
+      keywords: ['demo', 'ambience', 'house'],
+      byteLength: '0',
+    },
+    {
+      id: musicAssetId,
+      kind: 'audio',
+      displayName: 'Opening Music.wav',
+      binId: audioBinId,
+      durationTick: seconds(60),
+      keywords: ['demo', 'music', 'show'],
+      byteLength: '0',
+    },
+    {
+      id: stageVideoAssetId,
+      kind: 'video',
+      displayName: 'Stage Look.mov',
+      binId: footageBinId,
+      durationTick: seconds(60),
+      keywords: ['demo', 'stage', 'loop'],
+      byteLength: '0',
+    },
+    {
+      id: sponsorVideoAssetId,
+      kind: 'video',
+      displayName: 'Sponsor Roll.mov',
+      binId: graphicsBinId,
+      durationTick: seconds(30),
+      keywords: ['demo', 'sponsor', 'graphics'],
+      byteLength: '0',
+    },
+  ];
   const tracks = (label: string, durationSeconds: number): ProjectTrack[] => {
     const hasTempoRegions = label === 'Act One';
-    const content = (['video', 'audio', 'dmx', 'command'] as const).map((type) => ({
-      id: crypto.randomUUID(),
-      name: `${label} ${type}`,
-      type,
-      enabled: true,
-      muted: false,
-      locked: false,
-      ...(type === 'audio'
-        ? {
-            audio: {
-              gainDb: 0,
-              pan: 0,
-              outputChannels: [1, 2],
-            },
-            ...(hasTempoRegions
-              ? {
-                  gridPolicy: {
-                    division: 'beat' as const,
-                    editSnap: true,
-                    runtimeQuantize: false,
-                    musicalLockDefault: false,
-                  },
-                }
-              : {}),
-          }
-        : {}),
-      ...(type === 'video'
-        ? {
-            video: createDefaultVideoSettings(),
-          }
-        : {}),
-    }));
+    const content = (['video', 'audio', 'dmx', 'command'] as const).map((type) => {
+      const assetId =
+        type === 'audio'
+          ? label === 'House Open' || label === 'Intermission'
+            ? ambienceAssetId
+            : musicAssetId
+          : label === 'Opening Preset' || label === 'Welcome'
+            ? sponsorVideoAssetId
+            : stageVideoAssetId;
+      return {
+        id: crypto.randomUUID(),
+        name: `${label} ${type}`,
+        type,
+        enabled: true,
+        muted: false,
+        locked: false,
+        ...(['audio', 'video'].includes(type)
+          ? {
+              clips: [
+                {
+                  id: crypto.randomUUID(),
+                  assetId,
+                  startTick: '0',
+                  durationTick: seconds(Math.max(2, Math.floor(durationSeconds / 2))),
+                  sourceInTick: '0',
+                  playbackRate: 1,
+                  fadeInTick: type === 'audio' ? seconds(1) : '0',
+                  fadeOutTick: type === 'audio' ? seconds(1) : '0',
+                },
+              ],
+            }
+          : {}),
+        ...(type === 'audio'
+          ? {
+              audio: {
+                gainDb: 0,
+                pan: 0,
+                outputChannels: [1, 2],
+              },
+              ...(hasTempoRegions
+                ? {
+                    gridPolicy: {
+                      division: 'beat' as const,
+                      editSnap: true,
+                      runtimeQuantize: false,
+                      musicalLockDefault: false,
+                    },
+                  }
+                : {}),
+            }
+          : {}),
+        ...(type === 'video'
+          ? {
+              video: createDefaultVideoSettings(),
+            }
+          : {}),
+      } satisfies ProjectTrack;
+    });
     if (!hasTempoRegions) return content;
     const tempoTrack: ProjectTrack = {
       id: crypto.randomUUID(),
@@ -622,6 +736,12 @@ export function createPhaseTwoDemoShow(project: ZhowProject): ZhowProject {
 
   return markProjectModified({
     ...project,
+    assetBins: [
+      { id: footageBinId, name: 'Footage' },
+      { id: audioBinId, name: 'Audio' },
+      { id: graphicsBinId, name: 'Graphics', parentId: footageBinId },
+    ],
+    assets: demoAssets,
     eventGroups: [
       {
         id: crypto.randomUUID(),

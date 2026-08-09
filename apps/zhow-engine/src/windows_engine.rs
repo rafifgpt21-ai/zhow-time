@@ -10,7 +10,8 @@ use uuid::Uuid;
 use zhow_audio::{AudioDeviceInventory, AudioProfile};
 use zhow_protocol::v1::envelope::Payload;
 use zhow_protocol::v1::{
-    AudioConfigurationResult, AudioDeviceDescriptor as WireAudioDeviceDescriptor,
+    AudioConfigurationResult, AudioControlPanelResult,
+    AudioDeviceDescriptor as WireAudioDeviceDescriptor,
     AudioDeviceInventory as WireAudioDeviceInventory, AudioProfile as WireAudioProfile,
     AudioStreamOption as WireAudioStreamOption, AudioTestToneResult, DeviceStatus, EngineSnapshot,
     Heartbeat, Hello, PlaybackAction, PlaybackCommand as WirePlaybackCommand,
@@ -333,22 +334,29 @@ async fn handle_client(
                         }
                     }
                     Some(Payload::AudioDeviceInventoryRequest(request)) => {
+                        let playback = state
+                            .playback
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .snapshot();
+                        let can_refresh = !playback.armed && playback.transport.as_str() == "stopped";
                         let response = {
                             let mut audio = state
                                 .audio
                                 .lock()
                                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-                            let inventory = if request.refresh {
+                            let inventory = if request.refresh && can_refresh {
                                 audio.refresh_inventory()
                             } else {
                                 Ok(audio.inventory())
                             };
                             match inventory {
-                                Ok(inventory) => wire_audio_inventory(
-                                    request.request_id,
-                                    inventory,
-                                    String::new(),
-                                ),
+                                Ok(inventory) => wire_audio_inventory(request.request_id, inventory,
+                                    if request.refresh && !can_refresh {
+                                        "stop transport and disarm outputs before refreshing audio devices".into()
+                                    } else {
+                                        String::new()
+                                    }),
                                 Err(error) => WireAudioDeviceInventory {
                                     request_id: request.request_id,
                                     devices: Vec::new(),
@@ -382,7 +390,7 @@ async fn handle_client(
                                 .audio
                                 .lock()
                                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-                            match audio.configure(profile.clone()) {
+                            match audio.apply_profile(profile.clone()) {
                                 Ok(()) => audio_configuration_result(
                                     request.request_id,
                                     true,
@@ -411,6 +419,43 @@ async fn handle_client(
                         )
                         .await?;
                         write_snapshot(&mut writer, &state).await?;
+                    }
+                    Some(Payload::AudioControlPanelRequest(request)) => {
+                        let playback = state
+                            .playback
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .snapshot();
+                        let allowed = !playback.armed && playback.transport.as_str() == "stopped";
+                        let (accepted, message) = if !allowed {
+                            (
+                                false,
+                                "Hardware Setup requires stopped transport and disarmed outputs"
+                                    .into(),
+                            )
+                        } else {
+                            let mut audio = state
+                                .audio
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner);
+                            match audio.open_control_panel(&request.device_id) {
+                                Ok(()) => (
+                                    true,
+                                    "ASIO Hardware Setup opened; refresh devices after changing driver settings"
+                                        .into(),
+                                ),
+                                Err(error) => (false, error.to_string()),
+                            }
+                        };
+                        write_envelope(
+                            &mut writer,
+                            &envelope(Payload::AudioControlPanelResult(AudioControlPanelResult {
+                                request_id: request.request_id,
+                                accepted,
+                                message,
+                            })),
+                        )
+                        .await?;
                     }
                     Some(Payload::AudioTestTone(request)) => {
                         let playback = state

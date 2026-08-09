@@ -2,6 +2,7 @@ import { create } from 'zustand';
 
 import type {
   AudioConfigurationResult,
+  AudioControlPanelResult,
   AudioDeviceInventory,
   AudioTestToneResult,
   EngineConnection,
@@ -26,6 +27,7 @@ interface EngineStore {
   audioInventory: AudioDeviceInventory | null;
   audioConfigurationResult: AudioConfigurationResult | null;
   audioTestToneResult: AudioTestToneResult | null;
+  audioControlPanelResult: AudioControlPanelResult | null;
   trimClip: (
     project: ZhowProject,
     selection: TimelineSelection,
@@ -59,6 +61,7 @@ const initialState = {
   audioInventory: null,
   audioConfigurationResult: null,
   audioTestToneResult: null,
+  audioControlPanelResult: null,
   trimClip: trimTimelineClip,
   splitClipAtPlayhead: splitTimelineClip,
   setFadeIn: setClipFadeIn,
@@ -90,6 +93,10 @@ export const useEngineStore = create<EngineStore>((set) => ({
     }
     if (event.type === 'audioTestToneResult') {
       set({ audioTestToneResult: event.result });
+      return;
+    }
+    if (event.type === 'audioControlPanelResult') {
+      set({ audioControlPanelResult: event.result });
       return;
     }
 

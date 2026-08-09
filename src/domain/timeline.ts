@@ -170,6 +170,7 @@ export function importAndPlaceMedia(
       id: ids.assetId ?? crypto.randomUUID(),
       kind: info.kind,
       displayName: info.displayName,
+      ...(info.durationTick ? { durationTick: info.durationTick } : {}),
       absolutePathHint: info.canonicalPath,
       byteLength: info.byteLength,
     } satisfies ProjectAsset);
@@ -235,11 +236,129 @@ export function importAndPlaceMedia(
   };
 }
 
+export function placeAssetOnTrack(
+  project: ZhowProject,
+  eventId: string,
+  trackId: string,
+  assetId: string,
+  requestedStartTick: bigint,
+  clipId: string = crypto.randomUUID(),
+): { project: ZhowProject; selection: TimelineSelection } {
+  const asset = project.assets.find((candidate) => candidate.id === assetId);
+  if (!asset) throw new Error('Media Pool asset does not exist');
+  if (!['audio', 'video'].includes(asset.kind)) {
+    throw new Error('Only audio and video assets can be placed on the timeline');
+  }
+  const selection = { eventId, trackId, clipId };
+  const nextProject = updateEvent(project, eventId, (event) => {
+    const track = event.tracks.find((candidate) => candidate.id === trackId);
+    if (!track || track.locked) throw new Error('Destination track is unavailable or locked');
+    if (track.type !== asset.kind) {
+      throw new Error(`${asset.kind} media can only be placed on a ${asset.kind} track`);
+    }
+    const startTick = requestedStartTick < 0n ? 0n : requestedStartTick;
+    const durationTick = asset.durationTick
+      ? BigInt(asset.durationTick)
+      : DEFAULT_MEDIA_DURATION_TICK;
+    const clip: MediaClip = {
+      id: clipId,
+      assetId,
+      startTick: startTick.toString(),
+      durationTick: durationTick.toString(),
+      sourceInTick: '0',
+      playbackRate: 1,
+      fadeInTick: '0',
+      fadeOutTick: '0',
+    };
+    const endTick = startTick + durationTick;
+    const nextDuration =
+      endTick > BigInt(event.durationTick) ? endTick : BigInt(event.durationTick);
+    const clips = [...(track.clips ?? []), clip].sort((left, right) =>
+      Number(BigInt(left.startTick) - BigInt(right.startTick)),
+    );
+    assertValidClipLayout({ ...event, durationTick: nextDuration.toString() }, clips);
+    return {
+      ...event,
+      durationTick: nextDuration.toString(),
+      tracks: event.tracks.map((candidate) =>
+        candidate.id === trackId ? { ...candidate, clips } : candidate,
+      ),
+    };
+  });
+  return { project: nextProject, selection };
+}
+
+export function placeAssetOnNewTrack(
+  project: ZhowProject,
+  eventId: string,
+  assetId: string,
+  requestedStartTick: bigint,
+  ids: { trackId?: string; clipId?: string } = {},
+): { project: ZhowProject; selection: TimelineSelection } {
+  const asset = project.assets.find((candidate) => candidate.id === assetId);
+  if (!asset || (asset.kind !== 'audio' && asset.kind !== 'video')) {
+    throw new Error('Only audio and video assets can create timeline tracks');
+  }
+  const trackId = ids.trackId ?? crypto.randomUUID();
+  const withTrack = addContentTrack(
+    project,
+    eventId,
+    asset.kind,
+    trackId,
+    undefined,
+    stripExtension(asset.displayName),
+  );
+  return placeAssetOnTrack(withTrack, eventId, trackId, assetId, requestedStartTick, ids.clipId);
+}
+
+export function moveMediaClipToTrack(
+  project: ZhowProject,
+  selection: TimelineSelection,
+  destinationTrackId: string,
+  startTick: bigint,
+): { project: ZhowProject; selection: TimelineSelection } {
+  if (selection.trackId === destinationTrackId) {
+    return {
+      project: updateMediaClip(project, selection, { startTick: startTick.toString() }),
+      selection,
+    };
+  }
+  const nextProject = updateEvent(project, selection.eventId, (event) => {
+    const source = event.tracks.find((track) => track.id === selection.trackId);
+    const destination = event.tracks.find((track) => track.id === destinationTrackId);
+    const clip = source?.clips?.find((candidate) => candidate.id === selection.clipId);
+    if (!source || !destination || !clip || source.locked || destination.locked) {
+      throw new Error('Source or destination track is unavailable or locked');
+    }
+    if (source.type !== destination.type || !['audio', 'video'].includes(destination.type)) {
+      throw new Error('Clips can only move between compatible media tracks');
+    }
+    const moved = { ...clip, startTick: startTick.toString() };
+    const destinationClips = [...(destination.clips ?? []), moved].sort((left, right) =>
+      Number(BigInt(left.startTick) - BigInt(right.startTick)),
+    );
+    assertValidClipLayout(event, destinationClips);
+    return {
+      ...event,
+      tracks: event.tracks.map((track) => {
+        if (track.id === source.id) {
+          return { ...track, clips: (track.clips ?? []).filter((item) => item.id !== clip.id) };
+        }
+        return track.id === destination.id ? { ...track, clips: destinationClips } : track;
+      }),
+    };
+  });
+  return {
+    project: nextProject,
+    selection: { ...selection, trackId: destinationTrackId },
+  };
+}
+
 export function addContentTrack(
   project: ZhowProject,
   eventId: string,
   type: 'audio' | 'video' | 'dmx' | 'command',
-  id = crypto.randomUUID(),
+  id: string = crypto.randomUUID(),
   outputTargetId?: string,
   name?: string,
 ): ZhowProject {

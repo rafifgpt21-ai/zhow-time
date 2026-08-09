@@ -22,6 +22,8 @@ message Envelope {
     AudioConfigurationResult audio_configuration_result = 23;
     AudioTestTone audio_test_tone = 24;
     AudioTestToneResult audio_test_tone_result = 25;
+    AudioControlPanelRequest audio_control_panel_request = 26;
+    AudioControlPanelResult audio_control_panel_result = 27;
   }
 }
 
@@ -107,6 +109,12 @@ message AudioStatus {
   string profile_backend = 20;
   string profile_device_id = 21;
   bool monitoring = 22;
+  repeated AudioTrackPeak track_peaks = 23;
+}
+
+message AudioTrackPeak {
+  string track_id = 1;
+  float peak = 2;
 }
 
 message VideoStatus {
@@ -238,4 +246,15 @@ message AudioTestToneResult {
   string message = 3;
   uint32 channel = 4;
   bool playing = 5;
+}
+
+message AudioControlPanelRequest {
+  string request_id = 1;
+  string device_id = 2;
+}
+
+message AudioControlPanelResult {
+  string request_id = 1;
+  bool accepted = 2;
+  string message = 3;
 }

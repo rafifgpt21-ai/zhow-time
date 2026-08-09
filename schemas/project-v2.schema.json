@@ -24,6 +24,13 @@
         "$ref": "https://zhowtime.app/schemas/project-v1.schema.json#/$defs/asset"
       }
     },
+    "assetBins": {
+      "type": "array",
+      "maxItems": 1000,
+      "items": {
+        "$ref": "#/$defs/assetBin"
+      }
+    },
     "eventGroups": {
       "type": "array",
       "items": {
@@ -32,6 +39,24 @@
     }
   },
   "$defs": {
+    "assetBin": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "name"],
+      "properties": {
+        "id": {
+          "$ref": "https://zhowtime.app/schemas/project-v1.schema.json#/$defs/id"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "parentId": {
+          "$ref": "https://zhowtime.app/schemas/project-v1.schema.json#/$defs/id"
+        }
+      }
+    },
     "eventGroup": {
       "type": "object",
       "additionalProperties": false,
