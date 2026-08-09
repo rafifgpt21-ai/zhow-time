@@ -109,7 +109,12 @@ export function MediaPool({
   };
 
   return (
-    <section className={`media-pool${compact ? ' compact' : ''}`} aria-label="Media Pool">
+    <section
+      className={`media-pool${compact ? ' compact' : ''}`}
+      aria-label="Media Pool"
+      data-media-drop-zone
+      data-media-drop-label="Import to Media Pool"
+    >
       <header className="media-pool-toolbar">
         <strong>MEDIA POOL</strong>
         <span>{visibleAssets.length}</span>

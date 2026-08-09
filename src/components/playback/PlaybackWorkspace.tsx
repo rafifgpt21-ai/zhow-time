@@ -45,6 +45,7 @@ export function PlaybackWorkspace({
 }: PlaybackWorkspaceProps) {
   const connection = useEngineStore((state) => state.connection);
   const snapshot = useEngineStore((state) => state.snapshot);
+  const lastCommandResult = useEngineStore((state) => state.lastCommandResult);
   const sequence = useRef(0n);
   const firstEvent = project.eventGroups.flatMap((group) => group.events)[0] ?? null;
   const [activeGroupId, setActiveGroupId] = useState(project.eventGroups[0]?.id ?? null);
@@ -56,6 +57,15 @@ export function PlaybackWorkspace({
     const reported = BigInt(snapshot?.lastCommandSequence ?? '0');
     if (reported > sequence.current) sequence.current = reported;
   }, [snapshot?.lastCommandSequence]);
+
+  useEffect(() => {
+    if (!lastCommandResult) return;
+    onMessage(
+      lastCommandResult.accepted
+        ? lastCommandResult.message
+        : `Playback blocked · ${lastCommandResult.message}`,
+    );
+  }, [lastCommandResult, onMessage]);
 
   const diagnostics = useMemo(
     () =>
@@ -221,9 +231,23 @@ export function PlaybackWorkspace({
             isStaged={event.id === snapshot?.stagedEventId}
             isInspected={event.id === inspected?.id}
             elapsedTick={snapshot?.eventElapsedTick ?? '0'}
+            actionLabel={
+              snapshot?.playbackMode === 'live'
+                ? snapshot.stagedEventId === event.id
+                  ? 'GO'
+                  : 'STAGE'
+                : event.id === snapshot?.liveEventId
+                  ? 'RESTART'
+                  : 'PLAY'
+            }
             onPlay={() => {
-              if (snapshot?.stagedEventId === event.id) void command({ action: 'go' });
-              else void command({ action: 'stage', eventId: event.id });
+              if (snapshot?.playbackMode !== 'live') {
+                void command({ action: 'playEvent', eventId: event.id });
+              } else if (snapshot?.stagedEventId === event.id) {
+                void command({ action: 'go' });
+              } else {
+                void command({ action: 'stage', eventId: event.id });
+              }
             }}
             onInspect={() => {
               setInspectedEventId(event.id);
@@ -405,6 +429,7 @@ function EventCard({
   isStaged,
   isInspected,
   elapsedTick,
+  actionLabel,
   onPlay,
   onInspect,
   onContext,
@@ -415,6 +440,7 @@ function EventCard({
   isStaged: boolean;
   isInspected: boolean;
   elapsedTick: string;
+  actionLabel: 'PLAY' | 'RESTART' | 'STAGE' | 'GO';
   onPlay: () => void;
   onInspect: () => void;
   onContext: (pointer: React.MouseEvent) => void;
@@ -430,10 +456,11 @@ function EventCard({
       <button
         type="button"
         className="event-card-play"
-        aria-label={`${isStaged ? 'GO' : 'Stage'} ${event.name}`}
+        aria-label={`${actionLabel} ${event.name}`}
         onClick={onPlay}
       >
         <span className="event-number">EVENT {String(index + 1).padStart(2, '0')}</span>
+        <span className="event-card-action">{actionLabel}</span>
         <strong>{event.name}</strong>
         <span className="event-duration">{formatTick(event.durationTick)}</span>
         <div className="event-track-chips">
@@ -831,12 +858,16 @@ function PlaybackViewer({
   useEffect(() => {
     const video = videoRef.current;
     if (!video || !active) return;
-    const localTick = tick - BigInt(active.clip.startTick) + BigInt(active.clip.sourceInTick);
+    const timelineOffset = tick - BigInt(active.clip.startTick);
+    const localTick =
+      BigInt(active.clip.sourceInTick) +
+      BigInt(Math.round(Number(timelineOffset) * active.clip.playbackRate));
     const seconds = Number(localTick) / Number(PROJECT_TICKS_PER_SECOND);
     if (Math.abs(video.currentTime - seconds) > 0.12) video.currentTime = Math.max(0, seconds);
     video.playbackRate = active.clip.playbackRate;
-    if (playing) void video.play().catch(() => undefined);
-    else video.pause();
+    if (playing) {
+      if (video.paused) void video.play().catch(() => undefined);
+    } else video.pause();
   }, [active, playing, tick]);
 
   return (

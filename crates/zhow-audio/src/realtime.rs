@@ -99,6 +99,7 @@ pub struct AudioTelemetry {
 
 struct Shared {
     playing: AtomicBool,
+    flush_requested: AtomicBool,
     status: AtomicU8,
     sample_position: AtomicU64,
     underflows: AtomicU64,
@@ -190,6 +191,7 @@ impl CpalAudioOutput {
         let (producer, consumer) = RingBuffer::<f32>::new(capacity);
         let shared = Arc::new(Shared {
             playing: AtomicBool::new(false),
+            flush_requested: AtomicBool::new(false),
             status: AtomicU8::new(STATUS_ONLINE),
             sample_position: AtomicU64::new(0),
             underflows: AtomicU64::new(0),
@@ -233,7 +235,12 @@ impl CpalAudioOutput {
     }
 
     pub fn reset_position(&self) {
+        self.shared.flush_requested.store(true, Ordering::Release);
         self.shared.sample_position.store(0, Ordering::Release);
+    }
+
+    pub fn flush_pending(&self) -> bool {
+        self.shared.flush_requested.load(Ordering::Acquire)
     }
 
     pub fn push_interleaved(&mut self, samples: &[f32]) -> Result<(), AudioError> {
@@ -695,6 +702,15 @@ where
             *config,
             move |output: &mut [T], _: &OutputCallbackInfo| {
                 let started = Instant::now();
+                if callback_shared
+                    .flush_requested
+                    .swap(false, Ordering::AcqRel)
+                {
+                    let queued = consumer.slots();
+                    if let Ok(chunk) = consumer.read_chunk(queued) {
+                        chunk.commit_all();
+                    }
+                }
                 let playing = callback_shared.playing.load(Ordering::Acquire);
                 let mut missing = false;
                 let mut peaks = [0.0_f32; 64];
@@ -883,6 +899,7 @@ mod tests {
     fn sample_position_maps_to_exact_project_tick() {
         let shared = Arc::new(Shared {
             playing: AtomicBool::new(true),
+            flush_requested: AtomicBool::new(false),
             status: AtomicU8::new(STATUS_ONLINE),
             sample_position: AtomicU64::new(48_000),
             underflows: AtomicU64::new(0),

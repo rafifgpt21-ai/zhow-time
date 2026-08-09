@@ -1,10 +1,11 @@
-import { convertFileSrc } from '@tauri-apps/api/core';
+import { convertFileSrc, invoke } from '@tauri-apps/api/core';
 
 import type { ProjectAsset } from '../domain/project';
 
 export interface WaveformPoint {
   minimum: number;
   maximum: number;
+  rms: number;
 }
 
 export interface WaveformLevel {
@@ -16,6 +17,13 @@ export interface WaveformVisual {
   durationSeconds: number;
   sampleRate: number;
   levels: WaveformLevel[];
+}
+
+interface NativeWaveformAnalysis {
+  durationSeconds: number;
+  sampleRate: number;
+  points: number;
+  channels: WaveformPoint[][];
 }
 
 export interface VideoThumbnail {
@@ -69,15 +77,59 @@ export function buildWaveformLevel(channelData: Float32Array[], pointCount: numb
         const end = Math.min(samples.length, start + windowSize);
         let minimum = 0;
         let maximum = 0;
+        let squareSum = 0;
         for (let index = start; index < end; index += 1) {
           const sample = samples[index] ?? 0;
           if (sample < minimum) minimum = sample;
           if (sample > maximum) maximum = sample;
+          squareSum += sample * sample;
         }
-        return { minimum, maximum };
+        return {
+          minimum,
+          maximum,
+          rms: end > start ? Math.sqrt(squareSum / (end - start)) : 0,
+        };
       });
     }),
   };
+}
+
+/** Compresses an arbitrary source range without dropping short transient peaks. */
+export function resampleWaveformPoints(
+  points: WaveformPoint[],
+  startIndex: number,
+  endIndex: number,
+  targetPointCount: number,
+): WaveformPoint[] {
+  const start = Math.max(0, Math.min(points.length, Math.floor(startIndex)));
+  const end = Math.max(start, Math.min(points.length, Math.ceil(endIndex)));
+  const sourcePointCount = end - start;
+  if (sourcePointCount <= 0) return [];
+  const outputPointCount = Math.max(1, Math.min(sourcePointCount, Math.floor(targetPointCount)));
+  return Array.from({ length: outputPointCount }, (_, outputIndex) => {
+    const windowStart = start + Math.floor((outputIndex * sourcePointCount) / outputPointCount);
+    const windowEnd = Math.max(
+      windowStart + 1,
+      start + Math.ceil(((outputIndex + 1) * sourcePointCount) / outputPointCount),
+    );
+    let minimum = 0;
+    let maximum = 0;
+    let squareSum = 0;
+    let count = 0;
+    for (let index = windowStart; index < Math.min(end, windowEnd); index += 1) {
+      const point = points[index];
+      if (!point) continue;
+      minimum = Math.min(minimum, point.minimum);
+      maximum = Math.max(maximum, point.maximum);
+      squareSum += point.rms * point.rms;
+      count += 1;
+    }
+    return {
+      minimum,
+      maximum,
+      rms: count > 0 ? Math.sqrt(squareSum / count) : 0,
+    };
+  });
 }
 
 export function clearMediaVisualCache(): void {
@@ -86,8 +138,32 @@ export function clearMediaVisualCache(): void {
 }
 
 async function decodeWaveform(asset: ProjectAsset): Promise<WaveformVisual> {
+  const path = assetPath(asset);
+  if (!path) throw new Error('Waveform analysis requires an available desktop media path');
+  if (window.__TAURI_INTERNALS__) {
+    const native = await invoke<NativeWaveformAnalysis>('analyze_audio_waveform', {
+      path,
+      pointCount: 16_384,
+    });
+    const sourceLevel: WaveformLevel = {
+      points: native.points,
+      channels: native.channels,
+    };
+    return {
+      durationSeconds: native.durationSeconds,
+      sampleRate: native.sampleRate,
+      levels: [512, 4096]
+        .map((points) => ({
+          points,
+          channels: sourceLevel.channels.map((channel) =>
+            resampleWaveformPoints(channel, 0, channel.length, points),
+          ),
+        }))
+        .concat(sourceLevel),
+    };
+  }
   const source = assetUrl(asset);
-  if (!source) throw new Error('Waveform analysis requires an available desktop media path');
+  if (!source) throw new Error('Waveform analysis requires the desktop application');
   const response = await fetch(source);
   if (!response.ok) throw new Error(`Waveform media read failed (${response.status})`);
   const bytes = await response.arrayBuffer();
@@ -102,7 +178,7 @@ async function decodeWaveform(asset: ProjectAsset): Promise<WaveformVisual> {
     return {
       durationSeconds: buffer.duration,
       sampleRate: buffer.sampleRate,
-      levels: [256, 1024, 4096].map((points) => buildWaveformLevel(channels, points)),
+      levels: [512, 4096, 16_384].map((points) => buildWaveformLevel(channels, points)),
     };
   } finally {
     await context.close();
@@ -177,9 +253,13 @@ function waitForMediaEvent(
 }
 
 function assetUrl(asset: ProjectAsset): string | null {
-  const path = asset.absolutePathHint ?? asset.relativePath;
+  const path = assetPath(asset);
   if (!path || !window.__TAURI_INTERNALS__) return null;
   return convertFileSrc(path);
+}
+
+function assetPath(asset: ProjectAsset): string | null {
+  return asset.absolutePathHint ?? asset.relativePath ?? null;
 }
 
 function visualCacheKey(asset: ProjectAsset, version: string): string {

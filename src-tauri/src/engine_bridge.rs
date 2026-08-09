@@ -357,6 +357,7 @@ pub fn send_playback_command(
         "stop" => PlaybackAction::Stop,
         "previous" => PlaybackAction::Previous,
         "stage" => PlaybackAction::Stage,
+        "playEvent" => PlaybackAction::PlayEvent,
         "setMode" => PlaybackAction::SetMode,
         "setArmed" => PlaybackAction::SetArmed,
         _ => return Err(format!("unsupported playback action {}", command.action)),

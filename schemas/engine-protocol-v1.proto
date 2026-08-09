@@ -158,6 +158,8 @@ enum PlaybackAction {
   PLAYBACK_ACTION_STAGE = 6;
   PLAYBACK_ACTION_SET_MODE = 7;
   PLAYBACK_ACTION_SET_ARMED = 8;
+  // Atomic edit/rehearsal audition: select an event and start it in one engine transaction.
+  PLAYBACK_ACTION_PLAY_EVENT = 9;
 }
 
 message PlaybackCommand {

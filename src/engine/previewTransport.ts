@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 import type { LoopRange } from '../domain/project';
 import { PROJECT_TICKS_PER_SECOND } from '../protocol/engine';
@@ -30,27 +30,40 @@ export function usePreviewTransport({
   const [tick, setTick] = useState(() => clampTick(initialTick, 0n, durationTick));
   const [state, setState] = useState<PreviewTransportState>('stopped');
   const [rate, setRate] = useState(1);
+  const tickRef = useRef(tick);
+
+  useEffect(() => {
+    tickRef.current = tick;
+  }, [tick]);
 
   useEffect(() => {
     if (state !== 'playing') return undefined;
     let previous = performance.now();
-    const timer = window.setInterval(() => {
-      const now = performance.now();
+    let frame = 0;
+    const advance = (now: number) => {
       const elapsedMs = Math.max(0, Math.min(100, now - previous));
       previous = now;
       const delta = BigInt(
         Math.round((elapsedMs * Number(PROJECT_TICKS_PER_SECOND) * rate) / 1000),
       );
-      setTick((current) => {
-        const advanced = advancePreviewTick(current, delta, durationTick, loop);
-        if (advanced.ended) setState('stopped');
-        return advanced.tick;
-      });
-    }, 33);
-    return () => window.clearInterval(timer);
+      const advanced = advancePreviewTick(tickRef.current, delta, durationTick, loop);
+      tickRef.current = advanced.tick;
+      setTick(advanced.tick);
+      if (advanced.ended) {
+        setState('stopped');
+        return;
+      }
+      frame = window.requestAnimationFrame(advance);
+    };
+    frame = window.requestAnimationFrame(advance);
+    return () => window.cancelAnimationFrame(frame);
   }, [durationTick, loop, rate, state]);
 
-  const seek = (nextTick: bigint) => setTick(clampTick(nextTick, 0n, durationTick));
+  const seek = (nextTick: bigint) => {
+    const clamped = clampTick(nextTick, 0n, durationTick);
+    tickRef.current = clamped;
+    setTick(clamped);
+  };
   const toggle = () => {
     if (state === 'playing') {
       setState('paused');
@@ -75,7 +88,16 @@ export function usePreviewTransport({
     setState('playing');
   };
 
-  return { tick, state, rate, seek, toggle, pause, stop, shuttle };
+  return {
+    tick: clampTick(tick, 0n, durationTick),
+    state,
+    rate,
+    seek,
+    toggle,
+    pause,
+    stop,
+    shuttle,
+  };
 }
 
 export function advancePreviewTick(

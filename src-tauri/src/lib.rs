@@ -43,6 +43,7 @@ pub fn run() {
             project_commands::export_project_package,
             project_commands::import_project_package,
             project_commands::inspect_media_asset,
+            project_commands::analyze_audio_waveform,
         ])
         .run(tauri::generate_context!())
         .expect("ZhowTime application failed");

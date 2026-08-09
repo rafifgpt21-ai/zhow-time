@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import { createProjectPackage } from '../../domain/projectPackage';
 import { clearMediaVisualCache } from '../../media/mediaVisualCache';
 import { configureAudio, loadAudioSettings, loadPlaybackPlan } from '../../engine/engineClient';
-import { inspectMediaAsset, mediaInfoToAsset } from '../../projects/mediaImport';
+import { importMediaPaths } from '../../projects/mediaImport';
 import {
   pickAssetPath,
   pickMediaPaths,
@@ -21,6 +21,7 @@ import { AudioSetupDialog } from '../audio/AudioSetupDialog';
 import { ContextMenu, type ContextMenuState } from '../common/ContextMenu';
 import { MediaPool } from '../assets/MediaPool';
 import type { ProjectWorkspaceName } from '../window/AppTitleBar';
+import { useNativeMediaDrop } from '../../hooks/useNativeMediaDrop';
 
 interface ProjectWorkspaceProps {
   openProject: OpenProject;
@@ -158,38 +159,43 @@ export function ProjectWorkspace({
     }
   };
 
-  const importToLibrary = async (binId?: string) => {
+  const importToLibrary = async (binId?: string, droppedPaths?: string[]) => {
     setBusy(true);
     try {
-      const paths = await pickMediaPaths();
-      const imported = [];
-      for (const path of paths) imported.push(mediaInfoToAsset(await inspectMediaAsset(path)));
-      if (imported.length === 0) return;
-      const existingPaths = new Set(
-        openProject.project.assets
-          .map((asset) => asset.absolutePathHint?.toLocaleLowerCase())
-          .filter(Boolean),
-      );
-      const unique = imported
-        .filter((asset) => !existingPaths.has(asset.absolutePathHint?.toLocaleLowerCase()))
-        .map((asset) => ({ ...asset, ...(binId ? { binId } : {}) }));
+      const paths = droppedPaths ?? (await pickMediaPaths());
+      if (paths.length === 0) return;
+      const result = await importMediaPaths(openProject.project, paths, binId);
+      if (result.imported.length === 0) {
+        setMessage(
+          result.skipped > 0
+            ? 'All dropped media is already in the Media Pool'
+            : 'No media imported',
+        );
+        return;
+      }
       onChange({
         ...openProject,
         dirty: true,
         recovered: false,
-        project: {
-          ...openProject.project,
-          assets: [...openProject.project.assets, ...unique],
-        },
+        project: result.project,
       });
-      setSelectedAssetId(unique[0]?.id ?? selectedAssetId);
-      setMessage(`Imported ${unique.length} new media asset(s)`);
+      setSelectedAssetId(result.imported[0]?.id ?? selectedAssetId);
+      setMessage(
+        `Imported ${result.imported.length} media asset(s)${result.skipped ? ` · ${result.skipped} already present` : ''}${result.failed ? ` · ${result.failed} unsupported` : ''}`,
+      );
     } catch (error) {
       setMessage(error instanceof Error ? error.message : 'Media import failed');
     } finally {
       setBusy(false);
     }
   };
+  const nativeMediaDrag = useNativeMediaDrop((drop) => {
+    if (workspace === 'timeline') {
+      window.dispatchEvent(new CustomEvent('zhow:native-media-drop', { detail: drop }));
+      return;
+    }
+    void importToLibrary(undefined, drop.paths);
+  });
 
   const effectiveSelectedAssetId = openProject.project.assets.some(
     (asset) => asset.id === selectedAssetId,
@@ -347,6 +353,18 @@ export function ProjectWorkspace({
           {busy ? 'Working…' : 'Save Project'}
         </button>
       </div>
+      {nativeMediaDrag.active && (
+        <div className="native-media-drop-overlay" aria-live="polite">
+          <div
+            className="native-media-drop-card"
+            style={{ left: nativeMediaDrag.clientX, top: nativeMediaDrag.clientY }}
+          >
+            <span aria-hidden="true">+</span>
+            <strong>{nativeMediaDrag.label}</strong>
+            <small>Release to import audio or video</small>
+          </div>
+        </div>
+      )}
       {audioSetupOpen && (
         <AudioSetupDialog
           projectSampleRate={openProject.project.meta.sampleRate}

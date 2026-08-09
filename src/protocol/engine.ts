@@ -170,7 +170,16 @@ export interface PlaybackCommandResult {
 export interface PlaybackCommand {
   commandId: string;
   sequence: string;
-  action: 'go' | 'pause' | 'resume' | 'stop' | 'previous' | 'stage' | 'setMode' | 'setArmed';
+  action:
+    | 'go'
+    | 'playEvent'
+    | 'pause'
+    | 'resume'
+    | 'stop'
+    | 'previous'
+    | 'stage'
+    | 'setMode'
+    | 'setArmed';
   eventId?: string;
   mode?: PlaybackMode;
   armed?: boolean;

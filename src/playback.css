@@ -1089,25 +1089,28 @@
 .clip-waveform {
   width: 100%;
   height: 100%;
-  opacity: 0.82;
+  opacity: 0.96;
 }
 
-.clip-waveform path {
-  fill: none;
-  stroke: #79e0c2;
-  stroke-width: 0.45;
+.clip-waveform .waveform-bed {
+  fill: rgb(7 21 18 / 28%);
+}
+
+.clip-waveform .waveform-channel-peak {
+  fill: rgb(80 204 166 / 43%);
+  stroke: rgb(137 238 207 / 76%);
+  stroke-width: 0.25;
   vector-effect: non-scaling-stroke;
 }
 
-.clip-waveform .waveform-channel {
-  fill: rgb(93 219 183 / 58%);
-  stroke: #8de6cb;
-  stroke-width: 0.18;
+.clip-waveform .waveform-channel-rms {
+  fill: rgb(127 242 207 / 78%);
+  stroke: none;
 }
 
 .clip-waveform .waveform-zero-line {
-  stroke: rgb(212 242 234 / 24%);
-  stroke-width: 0.16;
+  stroke: rgb(218 255 244 / 33%);
+  stroke-width: 0.45;
   vector-effect: non-scaling-stroke;
 }
 
@@ -1118,10 +1121,42 @@
 }
 
 .clip-waveform .waveform-volume-curve {
-  fill: none;
-  stroke: rgb(245 255 251 / 78%);
-  stroke-width: 0.42;
+  stroke: rgb(245 255 251 / 88%);
+  stroke-width: 0.8;
   vector-effect: non-scaling-stroke;
+}
+
+.clip-waveform .waveform-gain-line {
+  stroke: rgb(245 255 251 / 45%);
+  stroke-width: 0.55;
+  vector-effect: non-scaling-stroke;
+}
+
+.clip-waveform .waveform-fade-shade {
+  fill: rgb(3 11 9 / 50%);
+  stroke: none;
+}
+
+.clip-waveform .waveform-fade-handle {
+  fill: #eafff9;
+  stroke: rgb(4 23 18 / 85%);
+  stroke-width: 0.35;
+  vector-effect: non-scaling-stroke;
+}
+
+.clip-waveform .waveform-clipped-peak {
+  stroke: #ff6e76;
+  stroke-width: 1.1;
+  vector-effect: non-scaling-stroke;
+}
+
+.media-clip.selected .waveform-channel-peak {
+  fill: rgb(92 229 187 / 55%);
+  stroke: #c2fff0;
+}
+
+.media-clip.selected .waveform-channel-rms {
+  fill: #a8f7df;
 }
 
 .clip-filmstrip {
@@ -1156,6 +1191,29 @@
   place-items: center;
 }
 
+.clip-visual-state:not(.missing, .error, .paused) {
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgb(130 229 200 / 8%) 42%,
+    rgb(130 229 200 / 20%) 50%,
+    rgb(130 229 200 / 8%) 58%,
+    transparent 100%
+  );
+  background-size: 220% 100%;
+  animation: waveform-analysis-scan 1.25s linear infinite;
+}
+
+@keyframes waveform-analysis-scan {
+  from {
+    background-position: 150% 0;
+  }
+
+  to {
+    background-position: -70% 0;
+  }
+}
+
 .clip-visual-state.missing,
 .clip-visual-state.error {
   background: repeating-linear-gradient(135deg, rgb(220 70 70 / 22%) 0 5px, transparent 5px 10px);
@@ -1163,8 +1221,12 @@
 }
 
 .media-clip strong {
+  width: fit-content;
+  max-width: calc(100% - 2px);
+  background: rgb(4 16 14 / 68%);
   color: #eef7f8;
   font-size: 8px;
+  padding-inline: 2px;
 }
 
 .media-clip span {
@@ -2281,6 +2343,33 @@ kbd {
 
 .event-card-play .event-number {
   grid-area: number;
+}
+
+.event-card-action {
+  position: absolute;
+  z-index: 2;
+  top: 24px;
+  right: 7px;
+  border: 1px solid #4c626e;
+  border-radius: 2px;
+  background: #152229;
+  color: var(--accent);
+  font-size: 7px;
+  font-weight: 900;
+  letter-spacing: 0.08em;
+  padding: 2px 5px;
+}
+
+.event-card.staged .event-card-action {
+  border-color: #96713b;
+  background: #332714;
+  color: #ffd184;
+}
+
+.event-card.live .event-card-action {
+  border-color: #3c827d;
+  background: #123a37;
+  color: #7df2e8;
 }
 
 .event-card-play > strong {

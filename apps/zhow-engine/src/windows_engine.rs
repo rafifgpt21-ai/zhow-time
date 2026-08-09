@@ -204,6 +204,7 @@ async fn run_fixed_clock(state: Arc<EngineState>) {
             .sync(
                 playback.live_event_id,
                 playback.staged_event_id,
+                playback.event_elapsed_tick.get(),
                 transport_playing && (playback.armed || edit_monitoring),
             );
 
@@ -216,7 +217,7 @@ async fn run_fixed_clock(state: Arc<EngineState>) {
         } else if let Some(delta_tick) = audio_step.delta_tick {
             state.tick.fetch_add(delta_tick, Ordering::AcqRel);
             machine.advance(TimelineTick::new(delta_tick));
-        } else if transport_playing {
+        } else if transport_playing && !audio_step.clock_waiting {
             let fallback_tick = i64::try_from(
                 elapsed.as_nanos() * PROJECT_TICKS_PER_SECOND as u128 / 1_000_000_000_u128,
             )
@@ -687,7 +688,10 @@ fn apply_playback_command(
     let parsed = parse_playback_command(command);
     let outcome = match parsed {
         Ok(command) => {
-            if matches!(command.kind, PlaybackCommandKind::Go) {
+            if matches!(
+                &command.kind,
+                PlaybackCommandKind::Go | PlaybackCommandKind::PlayEvent(_)
+            ) {
                 let playback = state
                     .playback
                     .lock()
@@ -774,6 +778,9 @@ fn parse_playback_command(command: WirePlaybackCommand) -> Result<PlaybackComman
         PlaybackAction::Stop => PlaybackCommandKind::Stop,
         PlaybackAction::Previous => PlaybackCommandKind::Previous,
         PlaybackAction::Stage => PlaybackCommandKind::Stage(
+            Uuid::parse_str(&command.event_id).map_err(|_| "invalid event_id".to_string())?,
+        ),
+        PlaybackAction::PlayEvent => PlaybackCommandKind::PlayEvent(
             Uuid::parse_str(&command.event_id).map_err(|_| "invalid event_id".to_string())?,
         ),
         PlaybackAction::SetMode => PlaybackCommandKind::SetMode(match command.mode.as_str() {

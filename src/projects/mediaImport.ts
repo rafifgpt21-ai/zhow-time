@@ -1,4 +1,4 @@
-import type { ProjectAsset } from '../domain/project';
+import type { ProjectAsset, ZhowProject } from '../domain/project';
 
 export interface MediaImportInfo {
   canonicalPath: string;
@@ -25,5 +25,43 @@ export function mediaInfoToAsset(info: MediaImportInfo, id = crypto.randomUUID()
     ...(info.durationTick ? { durationTick: info.durationTick } : {}),
     absolutePathHint: info.canonicalPath,
     byteLength: info.byteLength,
+  };
+}
+
+export async function importMediaPaths(
+  project: ZhowProject,
+  paths: string[],
+  binId?: string,
+): Promise<{ project: ZhowProject; imported: ProjectAsset[]; skipped: number; failed: number }> {
+  const knownPaths = new Set(
+    project.assets
+      .map((asset) => asset.absolutePathHint?.toLocaleLowerCase())
+      .filter((path): path is string => Boolean(path)),
+  );
+  const imported: ProjectAsset[] = [];
+  let skipped = 0;
+  let failed = 0;
+
+  for (const path of paths) {
+    try {
+      const info = await inspectMediaAsset(path);
+      const canonical = info.canonicalPath.toLocaleLowerCase();
+      if (knownPaths.has(canonical)) {
+        skipped += 1;
+        continue;
+      }
+      knownPaths.add(canonical);
+      imported.push({ ...mediaInfoToAsset(info), ...(binId ? { binId } : {}) });
+    } catch {
+      failed += 1;
+    }
+  }
+
+  return {
+    project:
+      imported.length > 0 ? { ...project, assets: [...project.assets, ...imported] } : project,
+    imported,
+    skipped,
+    failed,
   };
 }

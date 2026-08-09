@@ -47,6 +47,7 @@ pub enum PlaybackCommandKind {
     SetMode(PlaybackMode),
     SetArmed(bool),
     Stage(Uuid),
+    PlayEvent(Uuid),
     Go,
     Pause,
     Resume,
@@ -216,6 +217,7 @@ impl PlaybackMachine {
                 })
             }
             PlaybackCommandKind::Stage(event_id) => self.stage(event_id),
+            PlaybackCommandKind::PlayEvent(event_id) => self.play_event(event_id),
             PlaybackCommandKind::Go => self.go(),
             PlaybackCommandKind::Pause => self.pause(),
             PlaybackCommandKind::Resume => self.resume(),
@@ -311,6 +313,21 @@ impl PlaybackMachine {
         self.transport = TransportState::Playing;
         self.staged_event_id = self.next_event_id(event_id);
         CommandOutcome::accepted("GO accepted")
+    }
+
+    fn play_event(&mut self, event_id: Uuid) -> CommandOutcome {
+        let Some((group_id, _)) = self.find_event(event_id) else {
+            return CommandOutcome::rejected("event does not exist in the loaded plan");
+        };
+        if self.mode == PlaybackMode::Live && !self.armed {
+            return CommandOutcome::rejected("arm simulated outputs before GO in Live mode");
+        }
+        self.active_group_id = Some(group_id);
+        self.live_event_id = Some(event_id);
+        self.staged_event_id = self.next_event_id(event_id);
+        self.event_elapsed_tick = TimelineTick::ZERO;
+        self.transport = TransportState::Playing;
+        CommandOutcome::accepted("event playback started")
     }
 
     fn pause(&mut self) -> CommandOutcome {
@@ -525,6 +542,22 @@ mod tests {
             machine.snapshot().event_elapsed_tick,
             TimelineTick::new(PROJECT_TICKS_PER_SECOND / 2)
         );
+    }
+
+    #[test]
+    fn play_event_atomically_starts_the_requested_event() {
+        let first = event("First", NextAction::WaitForGo);
+        let second = event("Second", NextAction::Stop);
+        let mut machine = PlaybackMachine::default();
+        machine.load_project(&project(vec![first, second.clone()]));
+
+        let outcome = machine.apply(command(1, PlaybackCommandKind::PlayEvent(second.id)));
+        let snapshot = machine.snapshot();
+
+        assert!(outcome.accepted);
+        assert_eq!(snapshot.live_event_id, Some(second.id));
+        assert_eq!(snapshot.transport, TransportState::Playing);
+        assert_eq!(snapshot.event_elapsed_tick, TimelineTick::ZERO);
     }
 
     #[test]

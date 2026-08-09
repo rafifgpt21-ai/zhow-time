@@ -1,22 +1,23 @@
 import type { PlaybackEvent, ZhowProject } from '../domain/project';
-import type {
-  AudioDeviceInventory,
-  AudioProfile,
-  EngineEvent,
-  EngineSnapshot,
-  PlaybackCommand,
-  PlaybackCommandResult,
-  PlaybackMode,
-  TransportState,
+import {
+  PROJECT_TICKS_PER_SECOND,
+  type AudioDeviceInventory,
+  type AudioProfile,
+  type EngineEvent,
+  type EngineSnapshot,
+  type PlaybackCommand,
+  type PlaybackCommandResult,
+  type PlaybackMode,
+  type TransportState,
 } from '../protocol/engine';
 
 type EventListener = (event: EngineEvent) => void;
 
-const SIMULATED_STEP_TICKS = 2_352_000n;
 const listeners = new Set<EventListener>();
 const appliedCommandIds = new Set<string>();
 
 let simulationTimer: number | null = null;
+let simulationPreviousMs = 0;
 let simulationProject: ZhowProject | null = null;
 let simulationTick = 0n;
 let simulationRevision = 1n;
@@ -36,6 +37,14 @@ let simulatedAudioProfile: AudioProfile = {
   sampleFormat: 'f32',
   bufferFrames: 256,
 };
+
+if (import.meta.hot) {
+  import.meta.hot.dispose(() => {
+    if (simulationTimer !== null) window.clearInterval(simulationTimer);
+    simulationTimer = null;
+    listeners.clear();
+  });
+}
 
 export async function subscribeToEngine(listener: EventListener): Promise<() => void> {
   if (window.__TAURI_INTERNALS__) {
@@ -194,6 +203,7 @@ function subscribeToBrowserSimulation(listener: EventListener): () => void {
   subscription({ type: 'snapshot', snapshot: simulatedSnapshot() });
 
   if (simulationTimer === null) {
+    simulationPreviousMs = performance.now();
     simulationTimer = window.setInterval(stepSimulation, 1000 / 30);
   }
 
@@ -207,9 +217,13 @@ function subscribeToBrowserSimulation(listener: EventListener): () => void {
 }
 
 function stepSimulation(): void {
-  simulationTick += SIMULATED_STEP_TICKS;
+  const now = performance.now();
+  const elapsedMs = Math.max(0, Math.min(100, now - simulationPreviousMs));
+  simulationPreviousMs = now;
+  const deltaTick = BigInt(Math.round((elapsedMs * Number(PROJECT_TICKS_PER_SECOND)) / 1000));
+  simulationTick += deltaTick;
   if (transportState === 'playing') {
-    advancePlayback(SIMULATED_STEP_TICKS);
+    advancePlayback(deltaTick);
   }
   simulationRevision += 1n;
   emitSnapshot();
@@ -277,10 +291,27 @@ function applySimulatedCommand(command: PlaybackCommand): PlaybackCommandResult 
         message = 'event staged';
       }
       break;
-    case 'go':
-      if (playbackMode === 'live' && !outputsArmed) {
+    case 'playEvent': {
+      const selected = findEvent(command.eventId ?? null);
+      if (!selected) {
         accepted = false;
-        message = 'arm simulated outputs before GO in Live mode';
+        message = 'event does not exist in the loaded plan';
+      } else if (playbackMode !== 'edit' && !outputsArmed) {
+        accepted = false;
+        message = 'arm simulated outputs before playback in Rehearsal or Live mode';
+      } else {
+        liveEventId = selected.event.id;
+        stagedEventId = adjacentEvent(selected.event.id, 1)?.event.id ?? null;
+        eventElapsedTick = 0n;
+        transportState = 'playing';
+        message = `playing ${selected.event.name}`;
+      }
+      break;
+    }
+    case 'go':
+      if (playbackMode !== 'edit' && !outputsArmed) {
+        accepted = false;
+        message = 'arm simulated outputs before GO in Rehearsal or Live mode';
       } else if (transportState === 'paused') {
         transportState = 'playing';
         message = 'playback resumed';

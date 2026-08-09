@@ -1,5 +1,5 @@
 import { convertFileSrc } from '@tauri-apps/api/core';
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { formatTick, PROJECT_TICKS_PER_SECOND } from '../../protocol/engine';
 import {
@@ -45,7 +45,7 @@ import type {
 } from '../../domain/project';
 import { usePreviewTransport } from '../../engine/previewTransport';
 import { useSmoothPlayhead } from '../../engine/transportClock';
-import { inspectMediaAsset } from '../../projects/mediaImport';
+import { importMediaPaths, inspectMediaAsset, mediaInfoToAsset } from '../../projects/mediaImport';
 import { pickMediaPaths } from '../../projects/projectPickers';
 import { useEngineStore } from '../../store/engineStore';
 import { useTransportKeyboard } from '../../hooks/useTransportKeyboard';
@@ -53,6 +53,7 @@ import { useRulerScrub } from '../../hooks/useRulerScrub';
 import { ContextMenu, type ContextMenuState } from '../common/ContextMenu';
 import { MEDIA_POOL_ASSET_TYPE, MediaPool } from '../assets/MediaPool';
 import { MediaClipContent } from './MediaClipContent';
+import type { NativeMediaDrop } from '../../hooks/useNativeMediaDrop';
 
 interface EventTimelineWorkspaceProps {
   project: ZhowProject;
@@ -138,6 +139,9 @@ export function EventTimelineWorkspace({
     findEvent(project, eventId) ?? project.eventGroups.flatMap((group) => group.events)[0] ?? null;
   const selected = selection ? findClip(project, selection) : null;
   const duration = BigInt(event?.durationTick ?? '1');
+  const frameDurationTick =
+    (PROJECT_TICKS_PER_SECOND * BigInt(project.meta.frameRate.denominator)) /
+    BigInt(project.meta.frameRate.numerator);
   const preview = usePreviewTransport({ durationTick: duration, loop: event?.loop });
   const playheadTick = preview.tick;
   const availableVideoTargets = event ? availableVideoOutputTargets(event) : [];
@@ -257,14 +261,17 @@ export function EventTimelineWorkspace({
     }
   }, [duration, followMode, playheadTick, preview.state]);
 
-  const commitProject = (nextProject: ZhowProject) => {
-    if (nextProject === project) return;
-    setHistory((current) => ({
-      past: [...current.past, project].slice(-50),
-      future: [],
-    }));
-    onProjectChange(nextProject);
-  };
+  const commitProject = useCallback(
+    (nextProject: ZhowProject) => {
+      if (nextProject === project) return;
+      setHistory((current) => ({
+        past: [...current.past, project].slice(-50),
+        future: [],
+      }));
+      onProjectChange(nextProject);
+    },
+    [onProjectChange, project],
+  );
 
   const undo = () => {
     const previous = history.past.at(-1);
@@ -302,10 +309,7 @@ export function EventTimelineWorkspace({
       onMessage(`Cue OUT set at ${formatTick(playheadTick.toString())}`);
     },
     onStepFrame: (direction) => {
-      const frameDuration =
-        (PROJECT_TICKS_PER_SECOND * BigInt(project.meta.frameRate.denominator)) /
-        BigInt(project.meta.frameRate.numerator);
-      preview.seek(clamp(playheadTick + BigInt(direction) * frameDuration, 0n, duration));
+      preview.seek(clamp(playheadTick + BigInt(direction) * frameDurationTick, 0n, duration));
     },
     onJumpCut: (direction) => {
       if (!event) return;
@@ -366,28 +370,16 @@ export function EventTimelineWorkspace({
     setImporting(true);
     try {
       const paths = await pickMediaPaths();
-      const existingPaths = new Set(
-        project.assets.map((asset) => asset.absolutePathHint?.toLocaleLowerCase()).filter(Boolean),
+      const result = await importMediaPaths(project, paths, binId);
+      if (result.imported.length > 0) {
+        commitProject(result.project);
+        setSelectedPoolAssetId(result.imported[0]?.id ?? null);
+      }
+      onMessage(
+        result.imported.length > 0
+          ? `Imported ${result.imported.length} Media Pool clip(s)${result.skipped ? ` · ${result.skipped} already present` : ''}${result.failed ? ` · ${result.failed} unsupported` : ''}`
+          : 'All selected media is already in the Media Pool',
       );
-      const imported: ProjectAsset[] = [];
-      for (const path of paths) {
-        const info = await inspectMediaAsset(path);
-        if (existingPaths.has(info.canonicalPath.toLocaleLowerCase())) continue;
-        imported.push({
-          id: crypto.randomUUID(),
-          kind: info.kind,
-          displayName: info.displayName,
-          byteLength: info.byteLength,
-          absolutePathHint: info.canonicalPath,
-          ...(info.durationTick ? { durationTick: info.durationTick } : {}),
-          ...(binId ? { binId } : {}),
-        });
-      }
-      if (imported.length > 0) {
-        commitProject({ ...project, assets: [...project.assets, ...imported] });
-        setSelectedPoolAssetId(imported[0]?.id ?? null);
-      }
-      onMessage(`Imported ${imported.length} new Media Pool clip(s)`);
     } catch (error) {
       onMessage(error instanceof Error ? error.message : 'Media Pool import failed');
     } finally {
@@ -395,9 +387,106 @@ export function EventTimelineWorkspace({
     }
   };
 
+  useEffect(() => {
+    const receiveNativeDrop = (event: Event) => {
+      const drop = (event as CustomEvent<NativeMediaDrop>).detail;
+      const activeEvent = findEvent(project, eventId);
+      if (!drop?.paths.length) return;
+      const target = document
+        .elementFromPoint(drop.clientX, drop.clientY)
+        ?.closest<HTMLElement>('[data-media-drop-zone]');
+      if (!target?.closest('.timeline-workspace, .timeline-empty')) return;
+      const targetTrackId = target.dataset.mediaDropTrackId;
+
+      void (async () => {
+        setImporting(true);
+        try {
+          if (!activeEvent || !targetTrackId) {
+            const result = await importMediaPaths(project, drop.paths);
+            if (result.imported.length > 0) commitProject(result.project);
+            setSelectedPoolAssetId(result.imported[0]?.id ?? null);
+            onMessage(
+              result.imported.length > 0
+                ? `Dropped ${result.imported.length} file(s) into the Media Pool${result.failed ? ` · ${result.failed} unsupported` : ''}`
+                : 'Dropped media is already in the Media Pool',
+            );
+            return;
+          }
+
+          const rect = target.getBoundingClientRect();
+          const ratio = clampNumber((drop.clientX - rect.left) / Math.max(1, rect.width), 0, 1);
+          let nextProject = project;
+          let cursor = snapToTempoGrid(
+            activeEvent,
+            BigInt(Math.round(Number(BigInt(activeEvent.durationTick)) * ratio)),
+            'beat',
+          );
+          let nextSelection: TimelineSelection | null = null;
+          let placedCount = 0;
+          let poolOnlyCount = 0;
+
+          for (const path of drop.paths) {
+            const info = await inspectMediaAsset(path);
+            if (targetTrackId === 'new') {
+              const placed = importAndPlaceMedia(nextProject, activeEvent.id, info, cursor);
+              nextProject = placed.project;
+              nextSelection = placed.selection;
+              cursor += BigInt(info.durationTick ?? (PROJECT_TICKS_PER_SECOND * 10n).toString());
+              placedCount += 1;
+              continue;
+            }
+
+            const destination = activeEvent.tracks.find((track) => track.id === targetTrackId);
+            const existing = nextProject.assets.find(
+              (asset) =>
+                asset.absolutePathHint?.toLocaleLowerCase() ===
+                info.canonicalPath.toLocaleLowerCase(),
+            );
+            const asset = existing ?? mediaInfoToAsset(info);
+            if (!existing) nextProject = { ...nextProject, assets: [...nextProject.assets, asset] };
+            if (destination?.type !== info.kind) {
+              poolOnlyCount += 1;
+              continue;
+            }
+            const placed = placeAssetOnTrack(
+              nextProject,
+              activeEvent.id,
+              destination.id,
+              asset.id,
+              cursor,
+            );
+            nextProject = placed.project;
+            nextSelection = placed.selection;
+            cursor += BigInt(info.durationTick ?? (PROJECT_TICKS_PER_SECOND * 10n).toString());
+            placedCount += 1;
+          }
+
+          commitProject(nextProject);
+          if (nextSelection) {
+            setSelection(nextSelection);
+            setSelectedClipIds(new Set([nextSelection.clipId]));
+          }
+          onMessage(
+            `${placedCount} file(s) placed on the timeline${poolOnlyCount ? ` · ${poolOnlyCount} incompatible file(s) kept in Media Pool` : ''}`,
+          );
+        } catch (error) {
+          onMessage(error instanceof Error ? error.message : 'Dropped media could not be imported');
+        } finally {
+          setImporting(false);
+        }
+      })();
+    };
+    window.addEventListener('zhow:native-media-drop', receiveNativeDrop);
+    return () => window.removeEventListener('zhow:native-media-drop', receiveNativeDrop);
+  }, [commitProject, eventId, onMessage, project]);
+
   if (!event) {
     return (
-      <section className="timeline-empty">
+      <section
+        className="timeline-empty"
+        data-media-drop-zone
+        data-media-drop-label="Import to Media Pool"
+      >
         <strong>No event to edit</strong>
         <span>Create the demo show or add an event before opening the timeline.</span>
         <button
@@ -1036,6 +1125,8 @@ export function EventTimelineWorkspace({
   return (
     <section
       className={`timeline-workspace${eventsPaneCollapsed ? ' events-pane-collapsed' : ''}${inspectorPaneCollapsed ? ' inspector-pane-collapsed' : ''}`}
+      data-media-drop-zone
+      data-media-drop-label="Import to Media Pool"
       style={
         {
           '--events-pane-width': `${eventsPaneCollapsed ? 28 : eventsPaneWidth}px`,
@@ -1045,6 +1136,106 @@ export function EventTimelineWorkspace({
         } as React.CSSProperties
       }
     >
+      <div className="timeline-toolbar" role="toolbar" aria-label="Timeline editing tools">
+        <button
+          type="button"
+          className={preview.state === 'playing' ? 'preview-button active' : 'preview-button'}
+          aria-label={preview.state === 'playing' ? 'Pause preview' : 'Play preview'}
+          onClick={preview.toggle}
+        >
+          {preview.state === 'playing' ? 'Ⅱ PAUSE' : '▶ PLAY'}
+        </button>
+        <button
+          type="button"
+          aria-label="Stop preview and return to preview in"
+          onClick={() => {
+            preview.stop();
+            preview.seek(cueInTick ?? 0n);
+          }}
+        >
+          ■ STOP
+        </button>
+        <button
+          type="button"
+          aria-label="Previous frame"
+          onClick={() => preview.seek(clamp(playheadTick - frameDurationTick, 0n, duration))}
+        >
+          ◀|
+        </button>
+        <button
+          type="button"
+          aria-label="Next frame"
+          onClick={() => preview.seek(clamp(playheadTick + frameDurationTick, 0n, duration))}
+        >
+          |▶
+        </button>
+        <output className="timeline-preview-readout" aria-label="Preview playhead time">
+          <strong>{formatTick(playheadTick.toString())}</strong>
+          <span> PREVIEW</span>
+        </output>
+        <span className="transport-shuttle-readout">
+          {preview.rate === 1 ? '1×' : `${preview.rate.toFixed(1)}×`}
+        </span>
+        <i className="toolbar-divider" />
+        <button type="button" disabled={importing} onClick={() => void importMedia()}>
+          + IMPORT & PLACE
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            setAddTrackName(defaultTrackName(addTrackType));
+            setAddTrackDialogOpen(true);
+          }}
+        >
+          + TRACK
+        </button>
+        <button
+          type="button"
+          aria-pressed="true"
+          title="Timeline edits snap to the active tempo grid"
+        >
+          SNAP · BEAT
+        </button>
+        <i className="toolbar-divider" />
+        <label className="follow-control">
+          FOLLOW
+          <select
+            value={followMode}
+            onChange={(change) => setFollowMode(change.currentTarget.value as typeof followMode)}
+          >
+            <option value="off">Off</option>
+            <option value="page">Page</option>
+            <option value="continuous">Continuous</option>
+          </select>
+        </label>
+        <label className="zoom-control">
+          ZOOM
+          <input
+            type="range"
+            min="1"
+            max="12"
+            step="0.1"
+            value={zoom}
+            onChange={(change) => zoomTimeline(Number(change.currentTarget.value))}
+          />
+        </label>
+        <button
+          type="button"
+          onClick={() => {
+            setZoom(1);
+            if (timelineScrollRef.current) timelineScrollRef.current.scrollLeft = 0;
+          }}
+        >
+          FIT
+        </button>
+        <span className="toolbar-spacer" />
+        <button type="button" disabled={history.past.length === 0} onClick={undo}>
+          UNDO
+        </button>
+        <button type="button" disabled={history.future.length === 0} onClick={redo}>
+          REDO
+        </button>
+      </div>
       <aside className="timeline-events">
         <div className="timeline-left-tabs">
           <button
@@ -1178,6 +1369,9 @@ export function EventTimelineWorkspace({
             </div>
             <div
               className="timeline-new-track-drop"
+              data-media-drop-zone
+              data-media-drop-track-id="new"
+              data-media-drop-label="Create matching track at this time"
               onDragEnter={(drag) => {
                 if (drag.dataTransfer.types.includes(MEDIA_POOL_ASSET_TYPE)) {
                   drag.currentTarget.classList.add('active');
@@ -1223,12 +1417,13 @@ export function EventTimelineWorkspace({
       </section>
 
       <aside className="timeline-inspector">
-        <VideoPreview
+        <TimelineMediaMonitor
           event={event}
           project={project}
           tick={playheadTick}
           eventIsLive={liveEventId === event.id}
           playing={preview.state === 'playing'}
+          rate={preview.rate}
         />
         <button
           type="button"
@@ -1822,6 +2017,15 @@ function TimelineTrack({
       />
       <div
         className="timeline-lane"
+        data-media-drop-zone
+        data-media-drop-track-id={
+          track.type === 'audio' || track.type === 'video' ? track.id : undefined
+        }
+        data-media-drop-label={
+          track.type === 'audio' || track.type === 'video'
+            ? `Place on ${track.name}`
+            : 'Import to Media Pool'
+        }
         onDragEnter={(drag) => {
           if (drag.dataTransfer.types.includes(MEDIA_POOL_ASSET_TYPE)) {
             drag.currentTarget.classList.add('asset-drop-target');
@@ -2181,7 +2385,7 @@ function MediaClipView({
       onContextMenu={onContext}
     >
       <MediaClipContent
-        key={`${asset?.id ?? 'missing'}:${analysisAllowed}`}
+        key={asset?.id ?? 'missing'}
         asset={asset}
         clip={clip}
         analysisAllowed={analysisAllowed}
@@ -2292,18 +2496,20 @@ function TickInput({
   );
 }
 
-function VideoPreview({
+function TimelineMediaMonitor({
   project,
   event,
   tick,
   eventIsLive,
   playing,
+  rate,
 }: {
   project: ZhowProject;
   event: PlaybackEvent;
   tick: bigint;
   eventIsLive: boolean;
   playing: boolean;
+  rate: number;
 }) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const active = (() => {
@@ -2321,20 +2527,33 @@ function VideoPreview({
   })();
   const path = active?.asset.absolutePathHint;
   const source = path && window.__TAURI_INTERNALS__ ? convertFileSrc(path) : '';
+  const activeAudio = event.tracks.flatMap((track) => {
+    if (track.type !== 'audio' || !track.enabled || track.muted) return [];
+    return (track.clips ?? []).flatMap((clip) => {
+      const start = BigInt(clip.startTick);
+      if (tick < start || tick >= start + BigInt(clip.durationTick)) return [];
+      const asset = project.assets.find((candidate) => candidate.id === clip.assetId);
+      return asset?.absolutePathHint && window.__TAURI_INTERNALS__ ? [{ clip, asset, track }] : [];
+    });
+  });
 
   useEffect(() => {
     const video = videoRef.current;
     if (!video || !active) return;
-    const localTick = tick - BigInt(active.clip.startTick) + BigInt(active.clip.sourceInTick);
+    const timelineOffset = tick - BigInt(active.clip.startTick);
+    const localTick =
+      BigInt(active.clip.sourceInTick) +
+      BigInt(Math.round(Number(timelineOffset) * active.clip.playbackRate));
     const seconds = Number(localTick) / Number(PROJECT_TICKS_PER_SECOND);
     if (Math.abs(video.currentTime - seconds) > 0.12) video.currentTime = Math.max(0, seconds);
-    video.playbackRate = active.clip.playbackRate;
-    if (playing) {
-      void video.play().catch(() => undefined);
+    const effectiveRate = rate * active.clip.playbackRate;
+    video.playbackRate = clampNumber(Math.abs(effectiveRate), 0.25, 4);
+    if (playing && effectiveRate > 0) {
+      if (video.paused) void video.play().catch(() => undefined);
     } else {
       video.pause();
     }
-  }, [active, playing, tick]);
+  }, [active, playing, rate, tick]);
 
   return (
     <div className="video-preview">
@@ -2346,10 +2565,67 @@ function VideoPreview({
           <span>{active ? 'Desktop media path unavailable' : 'No video at playhead'}</span>
         </div>
       )}
-      <span className="preview-badge">MUTED PREVIEW</span>
+      {activeAudio.map(({ clip, asset, track }) => (
+        <SynchronizedAudio
+          key={clip.id}
+          source={convertFileSrc(asset.absolutePathHint!)}
+          clip={clip}
+          tick={tick}
+          playing={playing}
+          rate={rate}
+          volume={
+            project.settings.masterVolume *
+            Math.min(1, Math.pow(10, (track.audio?.gainDb ?? 0) / 20))
+          }
+        />
+      ))}
+      <span className="preview-badge">
+        {activeAudio.length > 0 ? `${activeAudio.length} AUDIO ACTIVE` : 'EDITOR MONITOR'}
+      </span>
       {eventIsLive && <span className="preview-live-badge">LIVE EVENT · PREVIEW IS ISOLATED</span>}
     </div>
   );
+}
+
+function SynchronizedAudio({
+  source,
+  clip,
+  tick,
+  playing,
+  rate,
+  volume,
+}: {
+  source: string;
+  clip: MediaClip;
+  tick: bigint;
+  playing: boolean;
+  rate: number;
+  volume: number;
+}) {
+  const audioRef = useRef<HTMLAudioElement>(null);
+  useEffect(() => {
+    const audio = audioRef.current;
+    if (!audio) return;
+    const timelineOffset = tick - BigInt(clip.startTick);
+    const sourceTick =
+      BigInt(clip.sourceInTick) + BigInt(Math.round(Number(timelineOffset) * clip.playbackRate));
+    const seconds = Math.max(0, Number(sourceTick) / Number(PROJECT_TICKS_PER_SECOND));
+    const bounded = Number.isFinite(audio.duration)
+      ? Math.min(seconds, Math.max(0, audio.duration - 0.001))
+      : seconds;
+    if (Math.abs(audio.currentTime - bounded) > (playing ? 0.08 : 0.015)) {
+      audio.currentTime = bounded;
+    }
+    audio.volume = clampNumber(volume, 0, 1);
+    const effectiveRate = rate * clip.playbackRate;
+    if (playing && effectiveRate > 0) {
+      audio.playbackRate = clampNumber(effectiveRate, 0.25, 4);
+      if (audio.paused) void audio.play().catch(() => undefined);
+    } else {
+      audio.pause();
+    }
+  }, [clip, playing, rate, tick, volume]);
+  return <audio ref={audioRef} src={source} preload="auto" />;
 }
 
 function findEvent(project: ZhowProject, eventId: string): PlaybackEvent | null {

@@ -4,7 +4,9 @@ import type { MediaClip, ProjectAsset } from '../../domain/project';
 import {
   loadVideoThumbnailVisual,
   loadWaveformVisual,
+  resampleWaveformPoints,
   type VideoThumbnailVisual,
+  type WaveformPoint,
   type WaveformVisual,
 } from '../../media/mediaVisualCache';
 import { PROJECT_TICKS_PER_SECOND } from '../../protocol/engine';
@@ -24,13 +26,17 @@ export function MediaClipContent({
   clip: MediaClip;
   analysisAllowed: boolean;
 }) {
+  // Audio decoding only reads the source into memory; it does not start an output stream.
+  // Keep it available while the native playback engine owns the armed audio device.
+  const canAnalyze = analysisAllowed || asset?.kind === 'audio';
   const [state, setState] = useState<VisualState>(
-    analysisAllowed ? { status: 'idle' } : { status: 'paused' },
+    canAnalyze ? { status: 'idle' } : { status: 'paused' },
   );
 
   useEffect(() => {
     let cancelled = false;
-    if (!asset || !['audio', 'video'].includes(asset.kind) || !analysisAllowed) return undefined;
+    if (!asset || !['audio', 'video'].includes(asset.kind)) return undefined;
+    if (!canAnalyze) return undefined;
     const task =
       asset.kind === 'audio' ? loadWaveformVisual(asset) : loadVideoThumbnailVisual(asset);
     void task
@@ -50,19 +56,19 @@ export function MediaClipContent({
     return () => {
       cancelled = true;
     };
-  }, [analysisAllowed, asset]);
+  }, [asset, canAnalyze]);
 
   if (!asset) return <span className="clip-visual-state missing">MISSING MEDIA</span>;
   if (asset.kind === 'image') return <span className="clip-visual-state">STILL IMAGE</span>;
   if (state.status === 'idle' || state.status === 'loading') {
     return (
       <span className="clip-visual-state">
-        {analysisAllowed ? 'ANALYZING…' : 'ANALYSIS PAUSED · ARMED'}
+        {canAnalyze ? 'BUILDING WAVEFORM…' : 'PREVIEW PAUSED · OUTPUTS ARMED'}
       </span>
     );
   }
   if (state.status === 'paused') {
-    return <span className="clip-visual-state">ANALYSIS PAUSED · ARMED</span>;
+    return <span className="clip-visual-state paused">WAVEFORM PAUSED · ARMED</span>;
   }
   if (state.status === 'error')
     return (
@@ -87,16 +93,8 @@ function Waveform({ visual, clip }: { visual: WaveformVisual; clip: MediaClip })
     observer.observe(svg);
     return () => observer.disconnect();
   }, []);
-  const paths = useMemo(() => {
-    const level = visual.levels
-      .slice(1)
-      .reduce(
-        (best, candidate) =>
-          Math.abs(candidate.points - pixelWidth * 2) < Math.abs(best.points - pixelWidth * 2)
-            ? candidate
-            : best,
-        visual.levels[0],
-      );
+  const channels = useMemo(() => {
+    const level = visual.levels.at(-1);
     if (!level) return [];
     const sourceDurationTick = BigInt(
       Math.max(1, Math.round(visual.durationSeconds * Number(PROJECT_TICKS_PER_SECOND))),
@@ -113,28 +111,34 @@ function Waveform({ visual, clip }: { visual: WaveformVisual; clip: MediaClip })
       Math.max(startIndex + 1, Math.ceil(endRatio * level.points)),
     );
     return level.channels.slice(0, 2).map((channel, channelIndex) => {
-      const source = channel.slice(startIndex, endIndex);
-      const stride = Math.max(1, Math.ceil(source.length / Math.max(32, pixelWidth)));
-      const sampled = source.filter((_, index) => index % stride === 0);
+      const sampled = resampleWaveformPoints(
+        channel,
+        startIndex,
+        endIndex,
+        Math.max(24, Math.ceil(pixelWidth / 1.5)),
+      );
       const bandHeight = 32 / Math.min(2, level.channels.length);
       const center = channelIndex * bandHeight + bandHeight / 2;
-      const amplitude = bandHeight * 0.46;
-      const upper = sampled.map((point, index) => {
-        const x = sampled.length <= 1 ? 0 : (index / (sampled.length - 1)) * 100;
-        return `${x.toFixed(2)} ${(center - point.maximum * amplitude).toFixed(2)}`;
-      });
-      const lower = sampled
-        .map((point, index) => {
-          const x = sampled.length <= 1 ? 0 : (index / (sampled.length - 1)) * 100;
-          return `${x.toFixed(2)} ${(center - point.minimum * amplitude).toFixed(2)}`;
-        })
-        .reverse();
-      return `M${upper.join(' L')} L${lower.join(' L')} Z`;
+      const amplitude = bandHeight * 0.43;
+      return {
+        center,
+        peakPath: envelopePath(sampled, center, amplitude, (point) => [
+          point.maximum,
+          point.minimum,
+        ]),
+        rmsPath: envelopePath(sampled, center, amplitude, (point) => [point.rms, -point.rms]),
+        clippedPeaks: sampled.flatMap((point, index) =>
+          point.maximum >= 0.995 || point.minimum <= -0.995
+            ? [((index + 0.5) / sampled.length) * 100]
+            : [],
+        ),
+      };
     });
   }, [clip.durationTick, clip.playbackRate, clip.sourceInTick, pixelWidth, visual]);
-  const channels = Math.min(2, paths.length);
+  const channelCount = Math.min(2, channels.length);
   const fadeIn = Math.min(100, percentOfClip(clip.fadeInTick, clip.durationTick));
   const fadeOut = Math.min(100, percentOfClip(clip.fadeOutTick, clip.durationTick));
+  const fadeOutStart = 100 - fadeOut;
   return (
     <svg
       ref={svgRef}
@@ -143,28 +147,85 @@ function Waveform({ visual, clip }: { visual: WaveformVisual; clip: MediaClip })
       preserveAspectRatio="none"
       aria-hidden="true"
     >
-      {Array.from({ length: channels }, (_, index) => (
+      <rect className="waveform-bed" width="100" height="32" />
+      {Array.from({ length: channelCount }, (_, index) => (
         <line
           className="waveform-zero-line"
           key={`zero-${index}`}
           x1="0"
           x2="100"
-          y1={(index + 0.5) * (32 / channels)}
-          y2={(index + 0.5) * (32 / channels)}
+          y1={(index + 0.5) * (32 / channelCount)}
+          y2={(index + 0.5) * (32 / channelCount)}
         />
       ))}
-      {channels > 1 && (
+      {channelCount > 1 && (
         <line className="waveform-channel-divider" x1="0" x2="100" y1="16" y2="16" />
       )}
-      {paths.map((path, index) => (
-        <path className="waveform-channel" d={path} key={index} />
+      {channels.map((channel, index) => (
+        <g key={index}>
+          <path className="waveform-channel-peak" d={channel.peakPath} />
+          <path className="waveform-channel-rms" d={channel.rmsPath} />
+          {channel.clippedPeaks.map((x) => (
+            <line
+              className="waveform-clipped-peak"
+              key={x}
+              x1={x}
+              x2={x}
+              y1={channel.center - 1.4}
+              y2={channel.center + 1.4}
+            />
+          ))}
+        </g>
       ))}
-      <path
-        className="waveform-volume-curve"
-        d={`M0 31 L${fadeIn.toFixed(2)} 2 L${(100 - fadeOut).toFixed(2)} 2 L100 31`}
-      />
+      {fadeIn > 0 && (
+        <>
+          <path className="waveform-fade-shade" d={`M0 0 H${fadeIn.toFixed(2)} L0 32 Z`} />
+          <line className="waveform-volume-curve" x1="0" y1="31" x2={fadeIn} y2="2" />
+          <circle className="waveform-fade-handle" cx={fadeIn} cy="2" r="0.85" />
+        </>
+      )}
+      <line className="waveform-gain-line" x1={fadeIn} y1="2" x2={fadeOutStart} y2="2" />
+      {fadeOut > 0 && (
+        <>
+          <path className="waveform-fade-shade" d={`M${fadeOutStart.toFixed(2)} 0 H100 V32 Z`} />
+          <line className="waveform-volume-curve" x1={fadeOutStart} y1="2" x2="100" y2="31" />
+          <circle className="waveform-fade-handle" cx={fadeOutStart} cy="2" r="0.85" />
+        </>
+      )}
     </svg>
   );
+}
+
+function envelopePath(
+  points: WaveformPoint[],
+  center: number,
+  amplitude: number,
+  bounds: (point: WaveformPoint) => [number, number],
+): string {
+  if (points.length === 0) return '';
+  const positions = points.map((point, index) => ({
+    x: ((index + 0.5) / points.length) * 100,
+    bounds: bounds(point),
+  }));
+  const upper = positions.map(
+    ({ x, bounds: [maximum] }) => `${x.toFixed(3)} ${(center - maximum * amplitude).toFixed(3)}`,
+  );
+  const lower = positions
+    .map(
+      ({ x, bounds: [, minimum] }) =>
+        `${x.toFixed(3)} ${(center - minimum * amplitude).toFixed(3)}`,
+    )
+    .reverse();
+  const firstBounds = bounds(points[0]);
+  const lastBounds = bounds(points.at(-1)!);
+  return [
+    `M0 ${(center - firstBounds[0] * amplitude).toFixed(3)}`,
+    `L${upper.join(' L')}`,
+    `L100 ${(center - lastBounds[0] * amplitude).toFixed(3)}`,
+    `L100 ${(center - lastBounds[1] * amplitude).toFixed(3)}`,
+    `L${lower.join(' L')}`,
+    `L0 ${(center - firstBounds[1] * amplitude).toFixed(3)} Z`,
+  ].join(' ');
 }
 
 function percentOfClip(value: string, duration: string): number {

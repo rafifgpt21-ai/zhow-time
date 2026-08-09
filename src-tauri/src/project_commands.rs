@@ -152,6 +152,17 @@ pub fn inspect_media_asset(path: String) -> Result<MediaImportInfo, String> {
     })
 }
 
+#[tauri::command(async)]
+pub async fn analyze_audio_waveform(
+    path: String,
+    point_count: usize,
+) -> Result<zhow_audio::WaveformAnalysis, String> {
+    tauri::async_runtime::spawn_blocking(move || zhow_audio::analyze_waveform(path, point_count))
+        .await
+        .map_err(|error| format!("Waveform analysis task failed: {error}"))?
+        .map_err(|error| error.to_string())
+}
+
 fn media_kind(extension: &str) -> Option<&'static str> {
     if matches!(
         extension,

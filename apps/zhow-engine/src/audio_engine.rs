@@ -6,7 +6,7 @@ use zhow_audio::{
     AudioDeviceInfo, AudioDeviceInventory, AudioError, AudioProfile, AudioTelemetry,
     CpalAudioOutput, ReadAheadMessage, ReadAheadStream, RoutingMatrix, default_audio_profile,
     enumerate_output_devices_detailed, open_asio_control_panel, probe_audio,
-    resample_planar_linear, spawn_read_ahead,
+    resample_planar_linear, spawn_read_ahead_at,
 };
 use zhow_domain::{AssetKind, ZhowProject};
 use zhow_project::{AssetResolution, scan_assets};
@@ -14,6 +14,8 @@ use zhow_protocol::v1::{AudioStatus, AudioTrackPeak};
 
 const READ_AHEAD_MILLISECONDS: u64 = 750;
 const READ_AHEAD_LOW_WATER_MILLISECONDS: u64 = 500;
+const PLAYHEAD_DISCONTINUITY_MILLISECONDS: i64 = 250;
+const SEEK_FADE_MILLISECONDS: u64 = 8;
 const TEST_TONE_FREQUENCY_HZ: f64 = 1_000.0;
 const TEST_TONE_LEVEL: f32 = 0.1;
 const TEST_TONE_DURATION_SECONDS: u64 = 2;
@@ -21,6 +23,7 @@ const TEST_TONE_DURATION_SECONDS: u64 = 2;
 pub struct AudioClockStep {
     pub delta_tick: Option<i64>,
     pub output_fault: bool,
+    pub clock_waiting: bool,
 }
 
 pub struct AudioController {
@@ -30,6 +33,7 @@ pub struct AudioController {
     available_device: Option<AudioDeviceInfo>,
     previous_playing: bool,
     last_project_tick: i64,
+    last_event_tick: i64,
     media_ready: u32,
     media_faults: u32,
     fault: String,
@@ -37,6 +41,7 @@ pub struct AudioController {
     prepared_event: Option<Uuid>,
     sources: Vec<ActiveSource>,
     render_cursor_frame: u64,
+    seek_fade_frames_remaining: u64,
     test_tone: Option<TestToneState>,
     master_gain: f32,
     track_peaks: HashMap<Uuid, f32>,
@@ -74,6 +79,7 @@ struct ActiveSource {
     ended: bool,
     faulted: bool,
     source_skip_frames: Option<u64>,
+    seeked_output_frames: Option<u64>,
 }
 
 struct TestToneState {
@@ -139,6 +145,7 @@ impl AudioController {
             available_device,
             previous_playing: false,
             last_project_tick: 0,
+            last_event_tick: 0,
             media_ready: 0,
             media_faults: 0,
             fault,
@@ -146,6 +153,7 @@ impl AudioController {
             prepared_event: None,
             sources: Vec::new(),
             render_cursor_frame: 0,
+            seek_fade_frames_remaining: 0,
             test_tone: None,
             master_gain: 1.0,
             track_peaks: HashMap::new(),
@@ -245,6 +253,7 @@ impl AudioController {
         self.previous_playing = false;
         self.last_project_tick = 0;
         self.render_cursor_frame = 0;
+        self.last_event_tick = 0;
         self.test_tone = None;
         self.fault.clear();
         Ok(())
@@ -442,6 +451,8 @@ impl AudioController {
             self.previous_playing = false;
             self.last_project_tick = 0;
             self.render_cursor_frame = 0;
+            self.seek_fade_frames_remaining = 0;
+            self.last_event_tick = 0;
             return Ok(());
         }
         self.ensure_monitor_output()
@@ -451,6 +462,7 @@ impl AudioController {
         &mut self,
         live_event_id: Option<Uuid>,
         staged_event_id: Option<Uuid>,
+        event_elapsed_tick: i64,
         should_play: bool,
     ) -> AudioClockStep {
         let render_event = if should_play {
@@ -458,22 +470,49 @@ impl AudioController {
         } else {
             staged_event_id.or(live_event_id)
         };
-        self.prepare_event(render_event);
+        let event_changed = self.prepared_event != render_event;
+        let restarting_from_zero =
+            should_play && event_elapsed_tick == 0 && self.last_event_tick > 0;
+        let playhead_discontinuity = render_event.is_some()
+            && is_playhead_discontinuity(
+                self.last_event_tick,
+                event_elapsed_tick,
+                self.previous_playing,
+            );
+        let restart_audio = event_changed || restarting_from_zero || playhead_discontinuity;
+        self.prepare_event(render_event, restart_audio, event_elapsed_tick);
         let Some(output) = self.output.as_mut() else {
             self.previous_playing = false;
+            self.last_event_tick = event_elapsed_tick;
             return AudioClockStep {
                 delta_tick: None,
                 output_fault: false,
+                clock_waiting: false,
             };
         };
 
+        if restart_audio {
+            let output_sample_rate = output.telemetry().sample_rate;
+            output.set_playing(false);
+            output.reset_position();
+            self.last_project_tick = 0;
+            self.render_cursor_frame = ticks_to_frames(event_elapsed_tick, output_sample_rate, 1.0);
+            self.seek_fade_frames_remaining =
+                u64::from(output_sample_rate) * SEEK_FADE_MILLISECONDS / 1_000;
+            seek_sources(&mut self.sources, event_elapsed_tick, output_sample_rate);
+        }
+        if output.flush_pending() {
+            self.previous_playing = false;
+            self.last_event_tick = event_elapsed_tick;
+            return AudioClockStep {
+                delta_tick: None,
+                output_fault: false,
+                clock_waiting: true,
+            };
+        }
+
         let test_active = self.test_tone.is_some();
         if should_play || test_active {
-            if should_play && !self.previous_playing {
-                output.reset_position();
-                self.last_project_tick = 0;
-                self.render_cursor_frame = 0;
-            }
             let before = output.telemetry();
             let target_frames = u64::from(before.sample_rate) * READ_AHEAD_MILLISECONDS / 1_000;
             let low_water_frames =
@@ -500,7 +539,24 @@ impl AudioController {
                 } else {
                     silence_frames(missing_frames, before.channels)
                 };
-                self.render_cursor_frame = self.render_cursor_frame.saturating_add(missing_frames);
+                if should_play && render.is_none() {
+                    output.set_playing(false);
+                    self.previous_playing = false;
+                    self.last_event_tick = event_elapsed_tick;
+                    return AudioClockStep {
+                        delta_tick: None,
+                        output_fault: false,
+                        clock_waiting: true,
+                    };
+                }
+                if let Some(samples) = render.as_mut().filter(|_| should_play) {
+                    apply_seek_fade(
+                        samples,
+                        before.channels,
+                        before.sample_rate,
+                        &mut self.seek_fade_frames_remaining,
+                    );
+                }
                 if let (Some(samples), Some(tone)) = (render.as_mut(), self.test_tone.as_mut()) {
                     let tone_frames = render_test_tone(
                         samples,
@@ -519,10 +575,15 @@ impl AudioController {
                     }
                 }
                 if let Some(samples) = render {
-                    if let Err(error) = output.push_interleaved(&samples)
-                        && !matches!(error, AudioError::QueueFull)
-                    {
-                        self.fault = error.to_string();
+                    match output.push_interleaved(&samples) {
+                        Ok(()) => {
+                            self.render_cursor_frame =
+                                self.render_cursor_frame.saturating_add(missing_frames);
+                        }
+                        Err(AudioError::QueueFull) => {}
+                        Err(error) => {
+                            self.fault = error.to_string();
+                        }
                     }
                 }
             }
@@ -550,6 +611,7 @@ impl AudioController {
             delta
         });
         self.previous_playing = should_play && !output_fault;
+        self.last_event_tick = event_elapsed_tick;
         if output_fault {
             self.fault =
                 "audio device stream failed; playback paused at the current playhead".into();
@@ -557,11 +619,12 @@ impl AudioController {
         AudioClockStep {
             delta_tick,
             output_fault,
+            clock_waiting: false,
         }
     }
 
-    fn prepare_event(&mut self, event_id: Option<Uuid>) {
-        if self.prepared_event == event_id {
+    fn prepare_event(&mut self, event_id: Option<Uuid>, force: bool, event_tick: i64) {
+        if !force && self.prepared_event == event_id {
             return;
         }
         self.prepared_event = event_id;
@@ -571,7 +634,15 @@ impl AudioController {
             return;
         };
         for plan in plans {
-            match spawn_read_ahead(plan.path.clone(), 32) {
+            let local_event_tick = event_tick.saturating_sub(plan.start_tick).max(0);
+            let source_tick = plan.source_in_tick.saturating_add(
+                (local_event_tick as f64 * f64::from(plan.playback_rate))
+                    .round()
+                    .clamp(0.0, i64::MAX as f64) as i64,
+            );
+            let source_seconds =
+                source_tick as f64 / zhow_timebase::PROJECT_TICKS_PER_SECOND as f64;
+            match spawn_read_ahead_at(plan.path.clone(), 32, source_seconds) {
                 Ok(stream) => self.sources.push(ActiveSource {
                     plan: plan.clone(),
                     stream,
@@ -579,6 +650,7 @@ impl AudioController {
                     ended: false,
                     faulted: false,
                     source_skip_frames: None,
+                    seeked_output_frames: None,
                 }),
                 Err(error) => {
                     self.media_faults = self.media_faults.saturating_add(1);
@@ -625,7 +697,7 @@ fn render_frames(
     track_peaks.clear();
 
     let render_end_frame = render_start_frame.saturating_add(frame_count);
-    for source in sources {
+    for source in sources.iter_mut() {
         let source_start = ticks_to_frames(source.plan.start_tick, sample_rate, 1.0);
         let source_duration = ticks_to_frames(source.plan.duration_tick, sample_rate, 1.0);
         let source_end = source_start.saturating_add(source_duration);
@@ -635,6 +707,12 @@ fn render_frames(
             continue;
         }
         discard_source_in(source, sample_rate, physical_channels, media_faults);
+        if source
+            .source_skip_frames
+            .is_some_and(|remaining| remaining > 0)
+        {
+            return None;
+        }
         let active_frames = active_end - active_start;
         let active_samples = usize::try_from(active_frames).ok()?.checked_mul(channels)?;
         fill_source_queue(
@@ -644,6 +722,21 @@ fn render_frames(
             active_samples,
             media_faults,
         );
+        if source.routed.len() < active_samples && !source.ended && !source.faulted {
+            return None;
+        }
+    }
+
+    for source in sources.iter_mut() {
+        let source_start = ticks_to_frames(source.plan.start_tick, sample_rate, 1.0);
+        let source_duration = ticks_to_frames(source.plan.duration_tick, sample_rate, 1.0);
+        let source_end = source_start.saturating_add(source_duration);
+        let active_start = render_start_frame.max(source_start);
+        let active_end = render_end_frame.min(source_end);
+        if active_end <= active_start {
+            continue;
+        }
+        let active_frames = active_end - active_start;
         let destination_offset = usize::try_from(active_start - render_start_frame)
             .ok()?
             .checked_mul(channels)?;
@@ -682,9 +775,62 @@ fn render_frames(
     Some(output)
 }
 
+fn is_playhead_discontinuity(previous_tick: i64, current_tick: i64, was_playing: bool) -> bool {
+    if current_tick < previous_tick {
+        return true;
+    }
+    let maximum_continuous_delta = zhow_timebase::PROJECT_TICKS_PER_SECOND
+        .saturating_mul(PLAYHEAD_DISCONTINUITY_MILLISECONDS)
+        / 1_000;
+    if was_playing {
+        current_tick.saturating_sub(previous_tick) > maximum_continuous_delta
+    } else {
+        current_tick != previous_tick
+    }
+}
+
+fn seek_sources(sources: &mut [ActiveSource], event_tick: i64, sample_rate: u32) {
+    for source in sources {
+        let local_event_tick = event_tick.saturating_sub(source.plan.start_tick).max(0);
+        let source_in_frames = ticks_to_frames(
+            source.plan.source_in_tick,
+            sample_rate,
+            source.plan.playback_rate,
+        );
+        let local_frames = ticks_to_frames(local_event_tick, sample_rate, 1.0);
+        source.source_skip_frames = Some(source_in_frames.saturating_add(local_frames));
+        source.seeked_output_frames = None;
+        source.routed.clear();
+    }
+}
+
 fn apply_master_gain(output: &mut [f32], master_gain: f32) {
     for sample in output {
         *sample = (*sample * master_gain).clamp(-1.0, 1.0);
+    }
+}
+
+fn apply_seek_fade(
+    output: &mut [f32],
+    channels: u16,
+    sample_rate: u32,
+    remaining_frames: &mut u64,
+) {
+    let total_frames = u64::from(sample_rate) * SEEK_FADE_MILLISECONDS / 1_000;
+    if total_frames == 0 || *remaining_frames == 0 {
+        return;
+    }
+    let channel_count = usize::from(channels);
+    for frame in output.chunks_exact_mut(channel_count) {
+        if *remaining_frames == 0 {
+            break;
+        }
+        let progressed = total_frames.saturating_sub(*remaining_frames);
+        let gain = progressed as f32 / total_frames as f32;
+        for sample in frame {
+            *sample *= gain;
+        }
+        *remaining_frames = remaining_frames.saturating_sub(1);
     }
 }
 
@@ -733,6 +879,13 @@ fn fill_source_queue(
             }
         };
         match message {
+            ReadAheadMessage::Seeked { actual_seconds } => {
+                let actual_output_frames = (actual_seconds * f64::from(sample_rate)
+                    / f64::from(source.plan.playback_rate))
+                .round()
+                .clamp(0.0, u64::MAX as f64) as u64;
+                source.seeked_output_frames = Some(actual_output_frames);
+            }
             ReadAheadMessage::Block(block) => {
                 let block = if block.sample_rate == sample_rate {
                     if (source.plan.playback_rate - 1.0).abs() < f32::EPSILON {
@@ -827,6 +980,9 @@ fn discard_source_in(
             chunk_samples,
             media_faults,
         );
+        if let Some(seeked_frames) = source.seeked_output_frames.take() {
+            remaining = remaining.saturating_sub(seeked_frames);
+        }
         let available_frames = source.routed.len() / usize::from(physical_channels);
         let discard_frames = available_frames.min(chunk_frames as usize);
         let discard_samples = discard_frames * usize::from(physical_channels);
@@ -964,6 +1120,16 @@ mod tests {
     }
 
     #[test]
+    fn playhead_discontinuity_distinguishes_clock_progress_from_seeks() {
+        let second = zhow_timebase::PROJECT_TICKS_PER_SECOND;
+        assert!(!is_playhead_discontinuity(0, second / 100, true));
+        assert!(is_playhead_discontinuity(0, second, true));
+        assert!(is_playhead_discontinuity(second, second / 2, true));
+        assert!(!is_playhead_discontinuity(second, second, false));
+        assert!(is_playhead_discontinuity(second, second + 1, false));
+    }
+
+    #[test]
     fn test_tone_is_isolated_to_the_selected_channel_and_bounded() {
         let mut state = TestToneState {
             channel: 1,
@@ -987,6 +1153,18 @@ mod tests {
         apply_master_gain(&mut output, 0.5);
 
         assert_eq!(output, [0.4, -0.25, 1.0]);
+    }
+
+    #[test]
+    fn seek_fade_starts_at_silence_and_reaches_unity_without_channel_skew() {
+        let mut output = vec![1.0; 16];
+        let mut remaining = 4;
+        apply_seek_fade(&mut output, 2, 500, &mut remaining);
+        assert_eq!(remaining, 0);
+        assert_eq!(output[0], 0.0);
+        assert_eq!(output[0], output[1]);
+        assert_eq!(output[6], output[7]);
+        assert_eq!(output[8], 1.0);
     }
 
     #[test]

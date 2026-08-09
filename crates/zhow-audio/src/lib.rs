@@ -7,7 +7,8 @@ mod routing;
 mod soak;
 
 pub use media::{
-    AudioBlock, AudioProbe, ReadAheadMessage, ReadAheadStream, probe_audio, spawn_read_ahead,
+    AudioBlock, AudioProbe, ReadAheadMessage, ReadAheadStream, WaveformAnalysis, WaveformPoint,
+    analyze_waveform, probe_audio, spawn_read_ahead, spawn_read_ahead_at,
 };
 pub use realtime::{
     AudioDeviceDescriptor, AudioDeviceInfo, AudioDeviceInventory, AudioProfile, AudioStreamOption,
